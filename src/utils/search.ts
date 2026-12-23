@@ -55,11 +55,26 @@ export function buildSearchDocument(
   };
 }
 
-/** Every word must match somewhere; phone numbers match in any format. */
+const isWordChar = (ch: string | undefined) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
+
+/** True when `word` appears at the start of a word, so "ana" skips "Manager". */
+function containsWordPrefix(text: string, word: string): boolean {
+  // A query starting mid-word, like "@harbor" or ".org", matches anywhere
+  if (!isWordChar(word[0])) return text.includes(word);
+  for (let i = text.indexOf(word); i !== -1; i = text.indexOf(word, i + 1)) {
+    if (!isWordChar(text[i - 1])) return true;
+  }
+  return false;
+}
+
+/**
+ * Every word must start a word somewhere in the record, in any order.
+ * Phone numbers match in any format.
+ */
 export function matchesSearch(doc: SearchDocument, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  if (q.split(/\s+/).every((word) => doc.text.includes(word))) return true;
+  if (q.split(/\s+/).every((word) => containsWordPrefix(doc.text, word))) return true;
 
   if (!/^[\d\s().+-]+$/.test(q)) return false;
   const digits = q.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');

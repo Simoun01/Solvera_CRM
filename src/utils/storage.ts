@@ -6,7 +6,6 @@ import type {
   Lead,
   SolveraLocation,
 } from '../types';
-import { SEEDED_CALLS, SEEDED_CONTACTS, getSeededLeads } from '../data/seedData';
 import { SOLVERA_ADDRESS, SOLVERA_FALLBACK_COORDS } from './geo';
 
 const KEYS = {
@@ -41,40 +40,61 @@ function safeWriteJson<T>(key: string, value: T): boolean {
   }
 }
 
-export function loadSavedLeads(): Lead[] {
-  const existing = safeReadJson<Lead[] | null>(KEYS.LEADS, null);
-  if (existing && Array.isArray(existing)) {
-    return existing;
-  }
-  const seeded = getSeededLeads();
-  safeWriteJson(KEYS.LEADS, seeded);
-  return seeded;
+// Earlier versions pre-filled four made-up contacts and one sample call.
+// Each sample contact is listed with its original timestamp: any edit changes
+// it, and an edited contact is the user's own work, so it is kept.
+const SAMPLE_CONTACT_TIMESTAMPS: Record<string, string> = {
+  'seed-bellflower-behavioral': '2026-12-15T10:30:00.000Z',
+  'seed-kaiser-downey': '2026-12-16T14:15:00.000Z',
+  'seed-lakewood-regional': '2026-12-14T16:40:00.000Z',
+  'seed-cerritos-rehab': '2026-12-17T09:00:00.000Z',
+};
+const SAMPLE_CALL_ID = 'call-seed-1';
+
+export function removeSampleRecords(data: {
+  leads: Lead[];
+  contacts: Contact[];
+  calls: CallRecord[];
+}): { leads: Lead[]; contacts: Contact[]; calls: CallRecord[] } {
+  const contacts = data.contacts.filter(
+    (c) =>
+      !(c.leadId in SAMPLE_CONTACT_TIMESTAMPS) ||
+      SAMPLE_CONTACT_TIMESTAMPS[c.leadId] !== c.updatedAt,
+  );
+  const keptIds = new Set(contacts.map((c) => c.leadId));
+  return {
+    leads: data.leads.filter(
+      (l) => !(l.id in SAMPLE_CONTACT_TIMESTAMPS) || keptIds.has(l.id),
+    ),
+    contacts,
+    calls: data.calls.filter((c) => c.id !== SAMPLE_CALL_ID),
+  };
+}
+
+function readList<T>(key: string): T[] {
+  const existing = safeReadJson<T[] | null>(key, null);
+  return Array.isArray(existing) ? existing : [];
+}
+
+/** Loads saved leads, contacts and calls, without the old sample records. */
+export function loadSavedData(): {
+  leads: Lead[];
+  contacts: Contact[];
+  calls: CallRecord[];
+} {
+  return removeSampleRecords({
+    leads: readList<Lead>(KEYS.LEADS),
+    contacts: readList<Contact>(KEYS.CONTACTS),
+    calls: readList<CallRecord>(KEYS.CALLS),
+  });
 }
 
 export function saveLeads(leads: Lead[]): void {
   safeWriteJson(KEYS.LEADS, leads);
 }
 
-export function loadContacts(): Contact[] {
-  const existing = safeReadJson<Contact[] | null>(KEYS.CONTACTS, null);
-  if (existing && Array.isArray(existing)) {
-    return existing;
-  }
-  safeWriteJson(KEYS.CONTACTS, SEEDED_CONTACTS);
-  return SEEDED_CONTACTS;
-}
-
 export function saveContacts(contacts: Contact[]): void {
   safeWriteJson(KEYS.CONTACTS, contacts);
-}
-
-export function loadCalls(): CallRecord[] {
-  const existing = safeReadJson<CallRecord[] | null>(KEYS.CALLS, null);
-  if (existing && Array.isArray(existing)) {
-    return existing;
-  }
-  safeWriteJson(KEYS.CALLS, SEEDED_CALLS);
-  return SEEDED_CALLS;
 }
 
 export function saveCalls(calls: CallRecord[]): void {

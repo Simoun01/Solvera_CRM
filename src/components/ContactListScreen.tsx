@@ -379,10 +379,12 @@ export function ContactListScreen({
         {rows.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <p className="text-base font-medium text-[#0C2E3E]">
-              No contacts match this view
+              {contacts.length === 0 ? 'No contacts yet' : 'No contacts match this view'}
             </p>
             <p className="text-sm text-[#5F6F76]">
-              Add facilities from the Find Leads map or create a contact manually.
+              {contacts.length === 0
+                ? 'Add facilities from the Find Leads map or create a contact manually.'
+                : 'Try a different search or status filter.'}
             </p>
           </div>
         ) : (

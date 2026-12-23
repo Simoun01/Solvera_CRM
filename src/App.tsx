@@ -5,9 +5,7 @@ import {
   applyCallSummaryToContact,
   blobToBase64Payload,
   blobToPersistableAudioUrl,
-  loadCalls,
-  loadContacts,
-  loadSavedLeads,
+  loadSavedData,
   loadSolveraLocation,
   saveCalls,
   saveContacts,
@@ -29,9 +27,10 @@ import { CallLogScreen } from './components/CallLogScreen';
 
 export default function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>('find-leads');
-  const [leads, setLeads] = useState<Lead[]>(() => loadSavedLeads());
-  const [contacts, setContacts] = useState<Contact[]>(() => loadContacts());
-  const [calls, setCalls] = useState<CallRecord[]>(() => loadCalls());
+  const [initialData] = useState(loadSavedData);
+  const [leads, setLeads] = useState<Lead[]>(initialData.leads);
+  const [contacts, setContacts] = useState<Contact[]>(initialData.contacts);
+  const [calls, setCalls] = useState<CallRecord[]>(initialData.calls);
   const [solveraLocation, setSolveraLocation] = useState<SolveraLocation>(() =>
     loadSolveraLocation(),
   );
