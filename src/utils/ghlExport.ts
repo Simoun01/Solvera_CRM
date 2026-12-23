@@ -16,13 +16,14 @@ export interface GhlCsvResult {
   skippedCount: number;
 }
 
-// The first 13 are standard contact details; the rest map to GHL custom fields.
+// The first 14 are standard contact details; the rest map to GHL custom fields.
 export const GHL_HEADERS = [
   'First Name',
   'Last Name',
   'Email',
   'Phone',
   'Business Name',
+  'Website',
   'Street Address',
   'City',
   'State',
@@ -107,7 +108,7 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
 
   for (const { lead, contact, calls } of rows) {
     const { firstName, lastName, credentials } = splitName(contact.caseManagerName);
-    const email = contact.email.trim();
+    const email = contact.email.trim() || lead.email?.trim() || '';
     const phone = toE164(contact.directPhone) || toE164(lead.phone);
     if (!firstName && !email && !phone) {
       skippedCount += 1;
@@ -134,6 +135,7 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
       Email: email,
       Phone: phone,
       'Business Name': lead.name,
+      Website: lead.website ?? '',
       'Street Address': address.street,
       City: address.city,
       State: address.state,

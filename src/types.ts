@@ -24,6 +24,8 @@ export interface Lead {
   category: FacilityCategory;
   address: string;
   phone: string;
+  email?: string;
+  website?: string;
   lat: number;
   lng: number;
   distanceMiles: number;
@@ -42,6 +44,10 @@ export interface Contact {
   status: ContactStatus;
   notes: string;
   updatedAt?: string;
+  /** When the facility website was last checked for emails and phone lines. */
+  webLookupAt?: string;
+  /** When the NPI Registry was last searched for people at this address. */
+  peopleLookupAt?: string;
 }
 
 export interface CallSummary {

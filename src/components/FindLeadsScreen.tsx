@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   Check,
+  Globe,
   ListPlus,
+  Mail,
   MapPin,
   Pencil,
   Phone,
@@ -96,9 +98,16 @@ export function FindLeadsScreen({
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [editingLeadId, setEditingLeadId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<{ address: string; phone: string }>({
+  const [editDraft, setEditDraft] = useState<{
+    address: string;
+    phone: string;
+    email: string;
+    website: string;
+  }>({
     address: '',
     phone: '',
+    email: '',
+    website: '',
   });
   const [showManualForm, setShowManualForm] = useState<boolean>(false);
   const [manualDraft, setManualDraft] = useState<{
@@ -400,6 +409,8 @@ export function FindLeadsScreen({
       ...lead,
       address: editDraft.address.trim(),
       phone: editDraft.phone.trim(),
+      email: editDraft.email.trim(),
+      website: editDraft.website.trim(),
     };
     setResults((prev) => prev.map((item) => (item.id === lead.id ? updated : item)));
     if (savedLeadIds.has(lead.id)) {
@@ -859,6 +870,34 @@ export function FindLeadsScreen({
                             className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] border border-[#E8DED0] rounded focus:outline-none focus:border-[#0C2E3E]"
                           />
                         </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#0C2E3E] mb-1">
+                            Email
+                          </label>
+                          <input
+                            type="email"
+                            value={editDraft.email}
+                            onChange={(e) =>
+                              setEditDraft((d) => ({ ...d, email: e.target.value }))
+                            }
+                            placeholder="admissions@facility.org"
+                            className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] border border-[#E8DED0] rounded focus:outline-none focus:border-[#0C2E3E]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#0C2E3E] mb-1">
+                            Website
+                          </label>
+                          <input
+                            type="url"
+                            value={editDraft.website}
+                            onChange={(e) =>
+                              setEditDraft((d) => ({ ...d, website: e.target.value }))
+                            }
+                            placeholder="https://facility.org"
+                            className="w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] border border-[#E8DED0] rounded focus:outline-none focus:border-[#0C2E3E]"
+                          />
+                        </div>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -904,6 +943,30 @@ export function FindLeadsScreen({
                             )}
                           </span>
                         </div>
+                        {lead.email || contact?.email ? (
+                          <div className="flex items-center gap-1.5">
+                            <Mail className="w-3.5 h-3.5 text-[#5F6F76] shrink-0" aria-hidden="true" />
+                            <a
+                              href={`mailto:${contact?.email || lead.email}`}
+                              className="truncate hover:text-[#B47D12] hover:underline"
+                            >
+                              {contact?.email || lead.email}
+                            </a>
+                          </div>
+                        ) : null}
+                        {lead.website ? (
+                          <div className="flex items-center gap-1.5">
+                            <Globe className="w-3.5 h-3.5 text-[#5F6F76] shrink-0" aria-hidden="true" />
+                            <a
+                              href={lead.website}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="truncate hover:text-[#B47D12] hover:underline"
+                            >
+                              {lead.website.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}
+                            </a>
+                          </div>
+                        ) : null}
                       </div>
                     )}
 
@@ -944,6 +1007,8 @@ export function FindLeadsScreen({
                             setEditDraft({
                               address: lead.address,
                               phone: lead.phone,
+                              email: lead.email ?? '',
+                              website: lead.website ?? '',
                             });
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-[#5F6F76] hover:text-[#0C2E3E] rounded-lg transition-colors"

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildOverpassQuery,
   classifyOsmElement,
+  extractOsmEmail,
   extractOsmPhone,
+  extractOsmWebsite,
   formatOsmAddress,
   haversineDistanceMiles,
   milesToMeters,
@@ -84,6 +86,11 @@ test('formatOsmAddress and extractOsmPhone handle partial and complete OSM tags'
     '+1 562 555 0100',
   );
   assert.equal(extractOsmPhone({}), '');
+  assert.equal(extractOsmEmail({ email: 'Intake@Facility.org; other@x.org' }), 'intake@facility.org');
+  assert.equal(extractOsmEmail({ 'contact:email': 'not an email' }), '');
+  assert.equal(extractOsmWebsite({ website: 'facility.org' }), 'https://facility.org');
+  assert.equal(extractOsmWebsite({ 'contact:website': 'http://a.org/x;https://b.org' }), 'http://a.org/x');
+  assert.equal(extractOsmWebsite({}), '');
 });
 
 test('parseOverpassResponse deduplicates, filters, and sorts by distance ascending', () => {

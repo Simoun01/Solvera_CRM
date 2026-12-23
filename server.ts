@@ -5,6 +5,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { analyzeHandler } from './server-lib/analyze.js';
 import { sessionHandler } from './server-lib/auth.js';
+import { leadLookupHandler } from './server-lib/leadLookup.js';
+import { peopleLookupHandler } from './server-lib/npiPeople.js';
 import { geocodeHandler, overpassHandler } from './server-lib/osm.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,6 +23,8 @@ async function startServer() {
   app.all('/api/osm/geocode', geocodeHandler);
   app.all('/api/osm/overpass', overpassHandler);
   app.all('/api/calls/analyze', analyzeHandler);
+  app.all('/api/leads/lookup', leadLookupHandler);
+  app.all('/api/leads/people', peopleLookupHandler);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

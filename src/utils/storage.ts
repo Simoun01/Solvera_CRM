@@ -182,7 +182,7 @@ export function addLeadToContactsState(
           caseManagerName: '',
           title: 'Case Manager / Discharge Planner',
           directPhone: lead.phone || '',
-          email: '',
+          email: lead.email || '',
           status: 'New' as ContactStatus,
           notes: '',
           updatedAt: new Date().toISOString(),

@@ -4,6 +4,9 @@ import type { CallRecord, Contact, Lead } from '../types';
 import { buildSearchDocument, groupCallsByLead, matchesSearch } from './search';
 import { buildGhlCsv, GHL_HEADERS, GHL_UPLOAD_TAG, splitAddress, splitName, toE164 } from './ghlExport';
 import { addLeadsToContactsState, removeSampleRecords } from './storage';
+import { applyLookupToContact } from './websiteLookup';
+import { applyPeopleToContact } from './npiPeople';
+import { parseAddress, streetKey } from '../../server-lib/npiPeople.js';
 
 const lead = (id: string, name: string, category: Lead['category'], address: string, phone: string): Lead => ({
   id, name, category, address, phone, lat: 33.9, lng: -118.1, distanceMiles: 1,
@@ -114,4 +117,75 @@ test('adding many leads keeps their order and skips ones already saved', () => {
   assert.deepEqual(result.contacts.map((c) => c.leadId), ['a', 'c', 'b']);
   assert.deepEqual(result.leads.map((l) => l.id), ['a', 'c', 'b']);
   assert.equal(result.contacts[2], contacts[1]); // existing contact untouched
+});
+
+test('website lookup fills empty fields only and records findings in notes', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const result = {
+    pagesChecked: 3,
+    emails: [
+      { email: 'casemgmt@valleygeneral.org', source: 'https://valleygeneral.org/contact', score: 85 },
+      { email: 'someone@other.org', source: 'https://valleygeneral.org/contact', score: 0 },
+    ],
+    contacts: [{ role: 'Case Management', phone: '(310) 900-8630', email: '', isCaseManagement: true, source: 'https://valleygeneral.org/contact' }],
+  };
+  const lead = leads[1];
+  const filled = applyLookupToContact({ ...contacts[1], directPhone: lead.phone }, lead, result, now);
+  assert.equal(filled.email, 'casemgmt@valleygeneral.org');
+  assert.equal(filled.directPhone, '(310) 900-8630');
+  assert.equal(filled.webLookupAt, now.toISOString());
+  assert.match(filled.notes, /^Prefers email\n\n\[Website lookup Dec 24, 2026\]\nEmails: casemgmt@valleygeneral.org, someone@other.org\nCase Management: \(310\) 900-8630\nSource: https:\/\/valleygeneral.org\/contact$/);
+
+  const kept = applyLookupToContact({ ...contacts[0] }, leads[0], result, now);
+  assert.equal(kept.email, contacts[0].email); // existing email untouched
+  assert.equal(kept.directPhone, contacts[0].directPhone); // a real direct line is kept
+
+  const noOwnDomain = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [result.emails[1]], contacts: [] }, now);
+  assert.equal(noOwnDomain.email, ''); // other-domain emails are only noted
+
+  const again = applyLookupToContact({ ...filled, notes: `${filled.notes}\n\nCall back Friday` }, lead, result, now);
+  assert.equal(again.notes.match(/\[Website lookup/g)?.length, 1);
+  assert.match(again.notes, /^Prefers email\n\nCall back Friday\n\n\[Website lookup/);
+
+  const personal = (email: string) => ({ email, source: 'https://x.org', score: 50 });
+  const staffOnly = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [personal('jdoe@x.org'), personal('asmith@x.org')], contacts: [] }, now);
+  assert.equal(staffOnly.email, ''); // two individual addresses: let a person choose
+  const single = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [personal('jdoe@x.org')], contacts: [] }, now);
+  assert.equal(single.email, 'jdoe@x.org');
+
+  const failed = applyLookupToContact(contacts[2], leads[2], { emails: [], contacts: [], pagesChecked: 0, error: 'Timed out' }, now);
+  assert.equal(failed.notes, '');
+  assert.equal(failed.webLookupAt, now.toISOString());
+});
+
+test('NPI people fill an empty case manager with a recent match and list everyone in notes', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const person = (name: string, lastUpdated: string, credential = '') => ({
+    npi: name, name, credential, role: 'Social Worker, Clinical', phone: '(562) 657-8590', lastUpdated, source: 'https://npiregistry.cms.hhs.gov/provider-view/1',
+  });
+  const result = { people: [person('Old Timer', '2009-02-01'), person('Breanna Rodriguez', '2024-11-13', 'LCSW')] };
+  const filled = applyPeopleToContact(contacts[2], result, now);
+  assert.equal(filled.caseManagerName, 'Breanna Rodriguez, LCSW'); // skips the stale record
+  assert.match(filled.title, /NPI Registry — confirm on call/);
+  assert.match(filled.notes, /Old Timer · Social Worker, Clinical · \(562\) 657-8590 · updated 2009-02-01 \(may have left\)/);
+  assert.equal(filled.peopleLookupAt, now.toISOString());
+
+  const kept = applyPeopleToContact(contacts[0], result, now);
+  assert.equal(kept.caseManagerName, contacts[0].caseManagerName); // never overwrites a name
+
+  const again = applyPeopleToContact(filled, result, now);
+  assert.equal(again.notes.match(/\[NPI Registry/g)?.length, 1);
+
+  const none = applyPeopleToContact(contacts[2], { people: [] }, now);
+  assert.equal(none.notes, '');
+  assert.equal(none.caseManagerName, '');
+});
+
+test('facility addresses match NPI addresses despite abbreviations', () => {
+  assert.equal(streetKey('3700 E South St'), '3700 SOUTH'); // street name kept after a direction
+  assert.equal(streetKey('3700 E. SOUTH STREET STE 2'), '3700 SOUTH');
+  assert.equal(streetKey('9333 East Imperial Highway'), streetKey('9333 IMPERIAL HWY'));
+  assert.equal(streetKey('Imperial Hwy'), '');
+  assert.deepEqual(parseAddress('9333 East Imperial Highway, Downey 90242'), { street: '9333 East Imperial Highway', zip: '90242', city: 'Downey' });
+  assert.deepEqual(parseAddress('3700 E South St, Lakewood, CA 90712'), { street: '3700 E South St', zip: '90712', city: 'Lakewood' });
 });

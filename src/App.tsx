@@ -200,6 +200,10 @@ export default function App() {
     );
   };
 
+  const handlePatchContact = (leadId: string, update: (contact: Contact) => Contact) => {
+    setContacts((prev) => prev.map((c) => (c.leadId === leadId ? update(c) : c)));
+  };
+
   const handleUpdateLead = (updated: Lead) => {
     setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
   };
@@ -321,6 +325,7 @@ export default function App() {
             expandedLeadId={expandedLeadId}
             onSetExpandedLeadId={setExpandedLeadId}
             onUpdateContact={handleUpdateContact}
+            onPatchContact={handlePatchContact}
             onUpdateLead={handleUpdateLead}
             onAddManualContact={handleAddManualContact}
             onDeleteContact={handleDeleteContact}

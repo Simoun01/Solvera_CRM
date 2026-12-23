@@ -26,6 +26,8 @@ export function buildSearchDocument(
     lead?.category,
     lead?.address,
     lead?.phone,
+    lead?.email,
+    lead?.website,
     contact?.caseManagerName,
     contact?.title,
     contact?.directPhone,

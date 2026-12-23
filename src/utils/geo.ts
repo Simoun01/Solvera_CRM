@@ -138,6 +138,24 @@ export function extractOsmPhone(
   );
 }
 
+export function extractOsmEmail(
+  tags: Record<string, string | undefined> | undefined,
+): string {
+  const raw = tags?.email?.trim() || tags?.['contact:email']?.trim() || '';
+  const first = raw.split(/[;,\s]+/)[0].replace(/^mailto:/i, '');
+  return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(first) ? first.toLowerCase() : '';
+}
+
+export function extractOsmWebsite(
+  tags: Record<string, string | undefined> | undefined,
+): string {
+  const raw =
+    tags?.website?.trim() || tags?.['contact:website']?.trim() || tags?.url?.trim() || '';
+  const first = raw.split(/[;\s]+/)[0];
+  if (!first) return '';
+  return /^https?:\/\//i.test(first) ? first : `https://${first}`;
+}
+
 export function parseOverpassResponse(
   data: OverpassResponse,
   origin: Coordinates,
@@ -173,6 +191,8 @@ export function parseOverpassResponse(
       category,
       address: formatOsmAddress(el.tags),
       phone: extractOsmPhone(el.tags),
+      email: extractOsmEmail(el.tags),
+      website: extractOsmWebsite(el.tags),
       lat,
       lng,
       distanceMiles,
