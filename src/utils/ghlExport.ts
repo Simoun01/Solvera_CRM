@@ -1,4 +1,6 @@
 import type { CallRecord, Contact, Lead } from '../types';
+import { describePerson, isMainConfirmed, otherPeople } from './people';
+import { changesSinceSent, sentState } from './sent';
 
 /** Added to every exported contact, so GHL can gather them in a Smart List. */
 export const GHL_UPLOAD_TAG = 'Uploaded by KAM Team';
@@ -12,6 +14,8 @@ export interface GhlExportRow {
 export interface GhlCsvResult {
   csv: string;
   exportedCount: number;
+  /** Lead ids of the rows that made it into the file. */
+  exportedIds: string[];
   /** Rows without a name, email, or valid phone, which GHL would reject. */
   skippedCount: number;
 }
@@ -39,6 +43,12 @@ export const GHL_HEADERS = [
   'Last Call Date',
   'Next Action',
   'Follow-up Date',
+  'Facility Email',
+  'Case Manager Confirmed',
+  'Other Case Managers',
+  'Upload Batch',
+  'New Or Updated',
+  'What Is New',
 ] as const;
 
 /** Converts a US number (or an explicit +international one) to E.164. */
@@ -102,9 +112,10 @@ function csvCell(value: string, isPhone = false): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
+export function buildGhlCsv(rows: GhlExportRow[], options: { batch?: string } = {}): GhlCsvResult {
   const lines: string[] = [GHL_HEADERS.join(',')];
   let skippedCount = 0;
+  const exportedIds: string[] = [];
 
   for (const { lead, contact, calls } of rows) {
     const { firstName, lastName, credentials } = splitName(contact.caseManagerName);
@@ -129,6 +140,7 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
         ? `Direct phone as entered: ${typedPhone}`
         : '';
 
+    const state = sentState(lead, contact);
     const values: Record<(typeof GHL_HEADERS)[number], string> = {
       'First Name': firstName,
       'Last Name': lastName,
@@ -144,7 +156,12 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
       Tags: [
         GHL_UPLOAD_TAG,
         ...['solvera lead', lead.category, contact.status].map((t) => t.toLowerCase()),
-      ].join(', '),
+        ...(firstName ? [isMainConfirmed(contact) ? 'verified case manager' : 'case manager to confirm'] : []),
+        state === 'new' ? 'new contact' : state === 'updated' ? 'updated info' : '',
+        options.batch ? `kam batch ${options.batch}` : '',
+      ]
+        .filter(Boolean)
+        .join(', '),
       Source: 'Solvera Lead Console',
       Notes: [contact.notes.trim(), phoneNote].filter(Boolean).join('\n\n'),
       'Job Title': contact.title,
@@ -154,13 +171,21 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
       'Last Call Date': latestCall?.dateTime.slice(0, 10) ?? '',
       'Next Action': latestCall?.nextAction ?? '',
       'Follow-up Date': /^\d{4}-\d{2}-\d{2}$/.test(followUp) ? followUp : '',
+      'Facility Email': lead.email?.trim() ?? '',
+      'Case Manager Confirmed': firstName ? (isMainConfirmed(contact) ? 'Yes' : 'No') : '',
+      'Other Case Managers': otherPeople(contact).map(describePerson).join(' | '),
+      'Upload Batch': options.batch ?? '',
+      'New Or Updated': state === 'new' ? 'New' : state === 'updated' ? 'Updated' : 'Sent before',
+      'What Is New': state === 'updated' ? changesSinceSent(lead, contact).join('; ') : '',
     };
+    exportedIds.push(lead.id);
     lines.push(GHL_HEADERS.map((h) => csvCell(values[h], h === 'Phone')).join(','));
   }
 
   return {
     csv: lines.join('\r\n') + '\r\n',
     exportedCount: lines.length - 1,
+    exportedIds,
     skippedCount,
   };
 }

@@ -1,5 +1,6 @@
 import type { Contact } from '../types';
 import { apiFetch } from './api';
+import { savePeople } from './people';
 
 export interface RegisteredPerson {
   npi: string;
@@ -51,8 +52,25 @@ export function applyPeopleToContact(
   result: PeopleLookupResult,
   now = new Date(),
 ): Contact {
-  const next: Contact = { ...contact, peopleLookupAt: now.toISOString() };
+  let next: Contact = { ...contact, peopleLookupAt: now.toISOString() };
   if (result.people.length === 0) return next;
+
+  // Everyone with a recent record is saved to the facility's list to confirm
+  next = savePeople(
+    next,
+    result.people
+      .filter((p) => !isStale(p, now))
+      .map((p) => ({
+        name: personLabel(p),
+        title: p.role,
+        email: '',
+        phone: p.phone,
+        source: 'NPI Registry' as const,
+        npi: p.npi,
+        lastUpdated: p.lastUpdated,
+      })),
+    now,
+  );
 
   const best = result.people.find((p) => !isStale(p, now));
   if (!contact.caseManagerName.trim() && best) {

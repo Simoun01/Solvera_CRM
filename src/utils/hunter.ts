@@ -1,5 +1,6 @@
 import type { Contact, Lead } from '../types';
 import { apiFetch } from './api';
+import { mainPerson, RELEVANT_POSITION, savePeople } from './people';
 
 export interface HunterEmail {
   email: string;
@@ -59,11 +60,39 @@ export function bestHunterEmail(result: HunterResult): HunterEmail | undefined {
 
 const HUNTER_BLOCK = /\n*\[Hunter\.io [^\]\n]*\][^\n]*\n(?:.*\n)*?Source: .*(?:\n|$)/g;
 
-/** Fills an empty email with a confident match and lists all results in notes. */
+/** A confident shared inbox (info@, admissions@) from a domain search: the facility email. */
+export function hunterFacilityEmail(result: HunterResult): string {
+  if (result.kind !== 'domain') return '';
+  const generic = result.emails.find(
+    (e) => e.type === 'generic' && e.confidence >= MIN_CONFIDENCE && e.status !== 'invalid',
+  );
+  return generic?.email ?? '';
+}
+
+/**
+ * Person search: fills the case manager's empty email with a confident match.
+ * Domain search: saves named staff in relevant roles to the facility's list.
+ * Every result is listed in the notes.
+ */
 export function applyHunterToContact(contact: Contact, result: HunterResult, now = new Date()): Contact {
-  const next: Contact = { ...contact, hunterLookupAt: now.toISOString(), updatedAt: now.toISOString() };
+  let next: Contact = { ...contact, hunterLookupAt: now.toISOString(), updatedAt: now.toISOString() };
   const best = bestHunterEmail(result);
-  if (!contact.email.trim() && best) next.email = best.email;
+  if (result.kind === 'person' && best) {
+    if (!contact.email.trim()) next.email = best.email;
+    const main = mainPerson(contact);
+    if (main && !main.email) {
+      next.people = (next.people ?? []).map((p) => (p.id === main.id ? { ...p, email: best.email } : p));
+    }
+  }
+  if (result.kind === 'domain') {
+    next = savePeople(
+      next,
+      result.emails
+        .filter((e) => e.type !== 'generic' && e.name && RELEVANT_POSITION.test(e.position) && e.confidence >= MIN_CONFIDENCE)
+        .map((e) => ({ name: e.name, title: e.position, email: e.email, phone: '', source: 'Hunter.io' as const })),
+      now,
+    );
+  }
 
   const date = now.toLocaleDateString('en-US', { dateStyle: 'medium' });
   const heading =

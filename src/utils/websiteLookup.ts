@@ -56,9 +56,10 @@ export function bestEmail(result: WebsiteLookupResult): string {
 const LOOKUP_BLOCK = /\n*\[Website lookup [^\]\n]*\]\n(?:.*\n)*?Source: .*(?:\n|$)/g;
 
 /**
- * Applies a lookup to a contact. Only fills empty fields (or a direct phone
- * that is just the main line), and writes everything found into the notes so
- * a person can check it.
+ * Applies a lookup to a contact. Only fills a direct phone that is empty or
+ * just the main line, and writes everything found into the notes so a person
+ * can check it. The facility email is set on the lead (see bestEmail), so the
+ * contact's own email stays free for the case manager's personal address.
  */
 export function applyLookupToContact(
   contact: Contact,
@@ -68,9 +69,6 @@ export function applyLookupToContact(
 ): Contact {
   const next: Contact = { ...contact, webLookupAt: now.toISOString() };
   if (result.error && result.pagesChecked === 0) return next;
-
-  const email = bestEmail(result);
-  if (!contact.email.trim() && email) next.email = email;
 
   const caseLine = result.contacts.find((c) => c.isCaseManagement && c.phone);
   const directIsMainLine =

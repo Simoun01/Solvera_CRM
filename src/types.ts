@@ -35,6 +35,49 @@ export interface Lead {
   isSeeded?: boolean;
 }
 
+export type PersonSource =
+  | 'NPI Registry'
+  | 'Hunter.io'
+  | 'LinkedIn'
+  | 'Facility website'
+  | 'Phone call'
+  | 'Other';
+
+/** A case manager, social worker or discharge planner saved for a facility. */
+export interface SavedPerson {
+  id: string;
+  name: string;
+  title: string;
+  email: string;
+  phone: string;
+  source: PersonSource;
+  /** LinkedIn profile or other page that shows the person works there. */
+  profileUrl?: string;
+  npi?: string;
+  /** NPI record date (YYYY-MM-DD). */
+  lastUpdated?: string;
+  /** Confirmed by a call, email reply or profile showing the current job. */
+  confirmed: boolean;
+  confirmedAt?: string;
+  addedAt: string;
+}
+
+/** What a contact looked like when it was last exported for the client. */
+export interface SentRecord {
+  at: string;
+  /** Names the export, e.g. "2026-12-24 15:10". */
+  batch: string;
+  snapshot: {
+    name: string;
+    email: string;
+    facilityEmail: string;
+    phone: string;
+    confirmed: boolean;
+  };
+  peopleIds: string[];
+  confirmedIds?: string[];
+}
+
 export interface Contact {
   leadId: string;
   caseManagerName: string;
@@ -50,6 +93,10 @@ export interface Contact {
   peopleLookupAt?: string;
   /** When Hunter.io was last asked for an email. */
   hunterLookupAt?: string;
+  /** Everyone saved for this facility; the main one mirrors caseManagerName. */
+  people?: SavedPerson[];
+  /** Set when the contact is exported for the client; see utils/sent.ts. */
+  sent?: SentRecord;
 }
 
 export interface CallSummary {

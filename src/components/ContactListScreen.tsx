@@ -15,6 +15,10 @@ import {
   Plus,
   Search,
   Trash2,
+  CheckCircle2,
+  ExternalLink,
+  Star,
+  Users,
 } from 'lucide-react';
 import type {
   CallRecord,
@@ -22,9 +26,12 @@ import type {
   ContactStatus,
   FacilityCategory,
   Lead,
+  PersonSource,
+  SavedPerson,
 } from '../types';
 import { ALL_FACILITY_CATEGORIES } from '../utils/geo';
 import { buildGhlCsv, downloadCsv } from '../utils/ghlExport';
+import { batchLabel, changesSinceSent, markSent, sentBatches, sentState, type SentState } from '../utils/sent';
 import { buildSearchDocument, groupCallsByLead, matchesSearch } from '../utils/search';
 import {
   applyLookupToContact,
@@ -46,7 +53,20 @@ import {
   runHunter,
   type HunterResult,
   type HunterStatus,
+  bestHunterEmail,
+  hunterFacilityEmail,
 } from '../utils/hunter';
+import {
+  facilitySearchLinks,
+  isMainConfirmed,
+  isMainPerson,
+  PERSON_SOURCES,
+  personSearchLinks,
+  removePerson,
+  savePeople,
+  setMainPerson,
+  updatePerson,
+} from '../utils/people';
 
 interface ContactListScreenProps {
   leads: Lead[];
@@ -57,6 +77,7 @@ interface ContactListScreenProps {
   onUpdateContact: (contact: Contact) => void;
   onPatchContact: (leadId: string, update: (contact: Contact) => Contact) => void;
   onUpdateLead: (lead: Lead) => void;
+  onPatchLead: (leadId: string, update: (lead: Lead) => Lead) => void;
   onAddManualContact: (lead: Omit<Lead, 'id' | 'distanceMiles'>, contact: Partial<Contact>) => void;
   onDeleteContact: (leadId: string) => void;
   onRemoveContacts: (leadIds: string[]) => void;
@@ -84,11 +105,12 @@ type Presence = 'any' | 'has' | 'missing';
 
 interface ContactFilters {
   category: 'All' | FacilityCategory;
-  caseManager: Presence;
+  caseManager: Presence | 'confirmed';
   email: Presence;
   phone: Presence;
   website: Presence;
   maxMiles: number; // 0 = any distance
+  sent: 'any' | 'unsent' | SentState;
   sort: 'added' | 'distance' | 'name' | 'updated';
 }
 
@@ -99,6 +121,7 @@ const DEFAULT_FILTERS: ContactFilters = {
   phone: 'any',
   website: 'any',
   maxMiles: 0,
+  sent: 'any',
   sort: 'added',
 };
 
@@ -112,11 +135,18 @@ function matchesPresence(value: string, wanted: Presence): boolean {
 function passesFilters(lead: Lead, contact: Contact, f: ContactFilters): boolean {
   return (
     (f.category === 'All' || lead.category === f.category) &&
-    matchesPresence(contact.caseManagerName, f.caseManager) &&
+    (f.caseManager === 'confirmed'
+      ? isMainConfirmed(contact) || Boolean(contact.people?.some((p) => p.confirmed))
+      : matchesPresence(
+          contact.caseManagerName || (contact.people?.length ? 'saved' : ''),
+          f.caseManager,
+        )) &&
     matchesPresence(contact.email || lead.email || '', f.email) &&
     matchesPresence(contact.directPhone || lead.phone, f.phone) &&
     matchesPresence(lead.website ?? '', f.website) &&
-    (f.maxMiles === 0 || lead.distanceMiles <= f.maxMiles)
+    (f.maxMiles === 0 || lead.distanceMiles <= f.maxMiles) &&
+    (f.sent === 'any' ||
+      (f.sent === 'unsent' ? sentState(lead, contact) !== 'sent' : sentState(lead, contact) === f.sent))
   );
 }
 
@@ -145,6 +175,7 @@ export function ContactListScreen({
   onUpdateContact,
   onPatchContact,
   onUpdateLead,
+  onPatchLead,
   onAddManualContact,
   onDeleteContact,
   onRemoveContacts,
@@ -251,6 +282,10 @@ export function ContactListScreen({
   const runLookup = async (lead: Lead) => {
     const result = await lookupWebsite(lead.website ?? '');
     onPatchContact(lead.id, (c) => applyLookupToContact(c, lead, result));
+    const facilityEmail = bestEmail(result);
+    if (facilityEmail) {
+      onPatchLead(lead.id, (l) => (l.email?.trim() ? l : { ...l, email: facilityEmail }));
+    }
     return result;
   };
 
@@ -316,8 +351,13 @@ export function ContactListScreen({
 
   // Hunter only for contacts still missing an email: each lookup costs a credit.
   // New ones first; once all were asked, the button re-checks those still missing one.
+  // A named case manager without a personal email gets a person search; a facility
+  // with no name and no email at all gets a domain search.
   const hunterRows = rows.filter(
-    (r) => r.lead.website?.trim() && !(r.contact.email || r.lead.email),
+    (r) =>
+      r.lead.website?.trim() &&
+      !r.contact.email.trim() &&
+      (r.contact.caseManagerName.trim() || !r.lead.email?.trim()),
   );
   const uncheckedHunterRows = hunterRows.filter((r) => !r.contact.hunterLookupAt);
   const isHunterRecheck = uncheckedHunterRows.length === 0 && hunterRows.length > 0;
@@ -326,6 +366,10 @@ export function ContactListScreen({
   const runHunterFor = async (lead: Lead, contact: Contact) => {
     const result = await runHunter(lead, contact);
     onPatchContact(lead.id, (c) => applyHunterToContact(c, result));
+    const facilityEmail = hunterFacilityEmail(result);
+    if (facilityEmail) {
+      onPatchLead(lead.id, (l) => (l.email?.trim() ? l : { ...l, email: facilityEmail }));
+    }
     return result;
   };
 
@@ -352,6 +396,29 @@ export function ContactListScreen({
         ...s,
         [lead.id]: { loading: false, error: err instanceof Error ? err.message : 'Lookup failed.' },
       }));
+    }
+    refreshHunterCredits();
+  };
+
+  const [personHunter, setPersonHunter] = useState<Record<string, string>>({});
+  const handlePersonHunter = async (lead: Lead, contact: Contact, person: SavedPerson) => {
+    setPersonHunter((s) => ({ ...s, [person.id]: 'Asking Hunter.io...' }));
+    try {
+      const result = await runHunter(lead, { ...contact, caseManagerName: person.name });
+      const best = bestHunterEmail(result);
+      if (best) {
+        onPatchContact(lead.id, (c) => updatePerson(c, person.id, { email: best.email }));
+      }
+      setPersonHunter((s) => ({
+        ...s,
+        [person.id]: best
+          ? `Found ${best.email} (${best.confidence}% confidence).`
+          : result.emails[0]
+            ? `Only a low-confidence guess: ${result.emails[0].email} (${result.emails[0].confidence}%). Not saved.`
+            : 'Hunter.io has no email for this person.',
+      }));
+    } catch (err) {
+      setPersonHunter((s) => ({ ...s, [person.id]: err instanceof Error ? err.message : 'Lookup failed.' }));
     }
     refreshHunterCredits();
   };
@@ -385,22 +452,96 @@ export function ContactListScreen({
     }
   };
 
-  const handleExportGhl = () => {
-    const { csv, exportedCount, skippedCount } = buildGhlCsv(rows);
+  // New and updated contacts among those shown: what has not reached the client yet
+  const unsentRows = rows.filter((r) => sentState(r.lead, r.contact) !== 'sent');
+  const sentSummary = useMemo(() => {
+    const leadMap = new Map(leads.map((l) => [l.id, l]));
+    let fresh = 0;
+    let updated = 0;
+    let sent = 0;
+    for (const c of contacts) {
+      const lead = leadMap.get(c.leadId);
+      if (!lead) continue;
+      const state = sentState(lead, c);
+      if (state === 'new') fresh += 1;
+      else if (state === 'updated') updated += 1;
+      else sent += 1;
+    }
+    return { fresh, updated, sent, batches: sentBatches(contacts) };
+  }, [leads, contacts]);
+
+  const [lastExport, setLastExport] = useState<{
+    batch: string;
+    previous: Array<[string, Contact['sent']]>;
+  } | null>(null);
+
+  // For contacts sent to the client before this tracking existed
+  const handleMarkShownSent = () => {
+    const targets = unsentRows;
+    if (targets.length === 0) return;
+    const ok = window.confirm(
+      `Mark the ${targets.length} new or updated contact${targets.length === 1 ? '' : 's'} shown as already sent to the client, without exporting? Only information found after this will count as new.`,
+    );
+    if (!ok) return;
+    const base = `${batchLabel()} (marked)`;
+    const taken = new Set(sentSummary.batches.map((b) => b.batch));
+    let batch = base;
+    for (let n = 2; taken.has(batch); n += 1) batch = `${base} #${n}`;
+    const leadMap = new Map(leads.map((l) => [l.id, l]));
+    const previous: Array<[string, Contact['sent']]> = [];
+    for (const r of targets) {
+      previous.push([r.lead.id, r.contact.sent]);
+      onPatchContact(r.lead.id, (c) => markSent(leadMap.get(c.leadId) ?? r.lead, c, batch));
+    }
+    setLastExport({ batch, previous });
+    setExportMessage(`Marked ${targets.length} contact${targets.length === 1 ? '' : 's'} as already sent (batch ${batch}).`);
+  };
+
+  const handleExportGhl = (scope: 'unsent' | 'shown') => {
+    const targets = scope === 'unsent' ? unsentRows : rows;
+    // Two exports in the same minute still get their own batch name
+    const base = batchLabel();
+    const taken = new Set(sentSummary.batches.map((b) => b.batch));
+    let batch = base;
+    for (let n = 2; taken.has(batch); n += 1) batch = `${base} #${n}`;
+    const fresh = targets.filter((r) => !r.contact.sent).length;
+    const { csv, exportedCount, exportedIds, skippedCount } = buildGhlCsv(targets, { batch });
     const skipped =
       skippedCount > 0
         ? ` ${skippedCount} skipped: add a name, email, or valid phone first.`
         : '';
-    if (exportedCount > 0) {
-      const now = new Date();
-      const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
-        .map((n) => String(n).padStart(2, '0'))
-        .join('-');
-      downloadCsv(csv, `solvera-ghl-contacts-${date}.csv`);
+    if (exportedCount === 0) {
+      setExportMessage(`Nothing to export.${skipped}`);
+      return;
     }
-    setExportMessage(
-      `Exported ${exportedCount} contact${exportedCount === 1 ? '' : 's'} for GHL.${skipped}`,
+    downloadCsv(
+      csv,
+      `solvera-ghl-${scope === 'unsent' ? 'new' : 'contacts'}-${batch.replace(/[ :]/g, '-')}.csv`,
     );
+    // Remember what was sent, so the next export only carries what is new
+    const ids = new Set(exportedIds);
+    const leadMap = new Map(leads.map((l) => [l.id, l]));
+    const previous: Array<[string, Contact['sent']]> = [];
+    for (const r of targets) {
+      if (!ids.has(r.lead.id)) continue;
+      previous.push([r.lead.id, r.contact.sent]);
+      onPatchContact(r.lead.id, (c) => markSent(leadMap.get(c.leadId) ?? r.lead, c, batch));
+    }
+    setLastExport({ batch, previous });
+    const freshExported = Math.min(fresh, exportedCount);
+    setExportMessage(
+      `Exported ${exportedCount} contact${exportedCount === 1 ? '' : 's'} as batch ${batch}` +
+        ` (${freshExported} new, ${exportedCount - freshExported} ${scope === 'unsent' ? 'updated' : 'sent before or updated'}) and marked them as sent.${skipped}`,
+    );
+  };
+
+  const handleUndoExportMark = () => {
+    if (!lastExport) return;
+    for (const [leadId, sent] of lastExport.previous) {
+      onPatchContact(leadId, (c) => ({ ...c, sent }));
+    }
+    setLastExport(null);
+    setExportMessage('The last export is no longer marked as sent.');
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -568,13 +709,23 @@ export function ContactListScreen({
             )}
             <button
               type="button"
-              onClick={handleExportGhl}
-              disabled={rows.length === 0}
-              title="Exports the contacts shown below, using the current search and status filter"
+              onClick={() => handleExportGhl('unsent')}
+              disabled={unsentRows.length === 0}
+              title="Exports only contacts never sent to the client, plus ones with new information since they were sent (new emails, new or confirmed case managers). They are then marked as sent."
               className="solvera-secondary-btn inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Export CSV for GHL ({rows.length})</span>
+              <span>Export new &amp; updated for GHL ({unsentRows.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportGhl('shown')}
+              disabled={rows.length === 0}
+              title="Exports every contact shown below, including ones already sent, using the current search and filters"
+              className="solvera-secondary-btn inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              <span>Export all shown ({rows.length})</span>
             </button>
             <button
               type="button"
@@ -680,7 +831,51 @@ export function ContactListScreen({
 
         <p role="status" className={exportMessage ? 'text-sm text-[#2D6A4F]' : 'sr-only'}>
           {exportMessage}
+          {exportMessage && lastExport ? (
+            <>
+              {' '}
+              <button
+                type="button"
+                onClick={handleUndoExportMark}
+                className="font-semibold text-[#0C2E3E] underline underline-offset-2"
+              >
+                Undo marking as sent
+              </button>
+            </>
+          ) : null}
         </p>
+        {contacts.length > 0 ? (
+          <div className="text-sm text-[#26363D] flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-medium text-[#0C2E3E]">Sent to client:</span>
+            <span>
+              <span className="font-semibold text-[#1F5F8B]">{sentSummary.fresh}</span> new, not sent
+            </span>
+            <span>
+              <span className="font-semibold text-[#B47D12]">{sentSummary.updated}</span> updated since sent
+            </span>
+            <span>
+              <span className="font-semibold text-[#5F6F76]">{sentSummary.sent}</span> already sent, nothing new
+            </span>
+            {unsentRows.length > 0 ? (
+              <button
+                type="button"
+                onClick={handleMarkShownSent}
+                title="Use this for contacts you already gave the client before, so they are not sent again"
+                className="text-xs font-semibold text-[#0C2E3E] underline underline-offset-2 hover:text-[#B47D12]"
+              >
+                Mark shown as already sent ({unsentRows.length})
+              </button>
+            ) : null}
+            {sentSummary.batches.length ? (
+              <span className="text-xs text-[#5F6F76]">
+                Batches:{' '}
+                {sentSummary.batches
+                  .map((b) => `${b.batch} (${b.count})`)
+                  .join(' · ')}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <p
           role="status"
           className={bulkLookup ? 'text-sm text-[#0C2E3E]' : 'sr-only'}
@@ -690,7 +885,7 @@ export function ContactListScreen({
             : bulkLookup?.kind === 'hunter'
               ? `${bulkLookup.running ? 'Asking Hunter.io' : 'Hunter.io search finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · confident emails for ${bulkLookup.hunter}${bulkLookup.failed ? ` · ${bulkLookup.failed} failed` : ''}. Emails were filled in only where none was set (${MIN_CONFIDENCE}%+ confidence); all results are in the notes.`
               : bulkLookup?.kind === 'people'
-              ? `${bulkLookup.running ? 'Searching the NPI Registry' : 'NPI Registry search finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · people found at ${bulkLookup.people} facilit${bulkLookup.people === 1 ? 'y' : 'ies'}${bulkLookup.failed ? ` · ${bulkLookup.failed} failed` : ''}. Names were filled in only where none was set; everyone found is listed in the notes.`
+              ? `${bulkLookup.running ? 'Searching the NPI Registry' : 'NPI Registry search finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · people found at ${bulkLookup.people} facilit${bulkLookup.people === 1 ? 'y' : 'ies'}${bulkLookup.failed ? ` · ${bulkLookup.failed} failed` : ''}. Everyone with a recent record was saved to each facility's case manager list (open a row to see them); a main name was filled in only where none was set. Confirm them on a call.`
               : ''}
         </p>
 
@@ -759,7 +954,7 @@ export function ContactListScreen({
               ) : null}
             </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
             <div>
               <label htmlFor="filter-category" className="block text-xs font-medium text-[#0C2E3E] mb-1">
                 Facility type
@@ -793,15 +988,33 @@ export function ContactListScreen({
                 <select
                   id={`filter-${key}`}
                   value={filters[key]}
-                  onChange={(e) => setFilter(key, e.target.value as Presence)}
+                  onChange={(e) => setFilter(key, e.target.value as Presence & ContactFilters['caseManager'])}
                   className={FILTER_SELECT}
                 >
                   <option value="any">Any</option>
                   <option value="has">{hasLabel}</option>
                   <option value="missing">{missingLabel}</option>
+                  {key === 'caseManager' ? <option value="confirmed">Confirmed</option> : null}
                 </select>
               </div>
             ))}
+            <div>
+              <label htmlFor="filter-sent" className="block text-xs font-medium text-[#0C2E3E] mb-1">
+                Sent to client
+              </label>
+              <select
+                id="filter-sent"
+                value={filters.sent}
+                onChange={(e) => setFilter('sent', e.target.value as ContactFilters['sent'])}
+                className={FILTER_SELECT}
+              >
+                <option value="any">Any</option>
+                <option value="unsent">New or updated</option>
+                <option value="new">New, not sent</option>
+                <option value="updated">Updated since sent</option>
+                <option value="sent">Already sent</option>
+              </select>
+            </div>
             <div>
               <label htmlFor="filter-distance" className="block text-xs font-medium text-[#0C2E3E] mb-1">
                 Distance
@@ -1050,14 +1263,26 @@ export function ContactListScreen({
                         </td>
 
                         <td className="py-3.5 px-4 align-top">
-                          <div className="text-[#26363D]">
+                          <div className="text-[#26363D] flex items-center gap-1.5">
                             {contact.caseManagerName || (
                               <span className="italic text-[#5F6F76]">Unassigned</span>
                             )}
+                            {isMainConfirmed(contact) ? (
+                              <CheckCircle2
+                                className="w-3.5 h-3.5 text-[#2D6A4F] shrink-0"
+                                aria-label="Confirmed"
+                              />
+                            ) : null}
                           </div>
                           <div className="text-xs text-[#5F6F76] mt-0.5">
                             {contact.title}
                           </div>
+                          {contact.people?.length ? (
+                            <div className="text-xs text-[#B47D12] mt-0.5">
+                              {contact.people.length} saved ·{' '}
+                              {contact.people.filter((p) => p.confirmed).length} confirmed
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="py-3.5 px-4 align-top text-xs text-[#26363D]">
@@ -1068,26 +1293,42 @@ export function ContactListScreen({
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 max-w-[220px] truncate">
-                            {contact.email || lead.email ? (
+                          {contact.email ? (
+                            <div className="mt-0.5 max-w-[220px] truncate">
                               <a
-                                href={`mailto:${contact.email || lead.email}`}
+                                href={`mailto:${contact.email}`}
+                                title="Case manager email"
                                 className="text-[#0C2E3E] hover:text-[#B47D12] hover:underline"
                               >
-                                {contact.email || lead.email}
+                                {contact.email}
                               </a>
-                            ) : (
-                              <span className="italic text-[#5F6F76]">
-                                {contact.webLookupAt ? 'No email on website' : 'Missing email'}
-                              </span>
-                            )}
-                          </div>
+                            </div>
+                          ) : null}
+                          {lead.email && lead.email !== contact.email ? (
+                            <div className="mt-0.5 max-w-[220px] truncate text-[#5F6F76]">
+                              <span className="sr-only">Facility email: </span>
+                              <a
+                                href={`mailto:${lead.email}`}
+                                title="Facility email"
+                                className="hover:text-[#B47D12] hover:underline"
+                              >
+                                {lead.email}
+                              </a>{' '}
+                              <span aria-hidden="true">(facility)</span>
+                            </div>
+                          ) : null}
+                          {!contact.email && !lead.email ? (
+                            <div className="mt-0.5 italic text-[#5F6F76]">
+                              {contact.webLookupAt ? 'No email on website' : 'Missing email'}
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="py-3.5 px-4 align-top">
                           <span className={`text-xs ${STATUS_TEXT_STYLE[contact.status]}`}>
                             {contact.status}
                           </span>
+                          <SentBadge lead={lead} contact={contact} />
                         </td>
 
                         <td className="py-3.5 px-4 align-top text-right font-mono text-xs text-[#5F6F76] tabular-nums">
@@ -1212,7 +1453,7 @@ export function ContactListScreen({
                                   htmlFor={`cm-email-${lead.id}`}
                                   className="block text-xs font-medium text-[#0C2E3E] mb-1"
                                 >
-                                  Email
+                                  Case Manager Email
                                 </label>
                                 <input
                                   id={`cm-email-${lead.id}`}
@@ -1253,6 +1494,34 @@ export function ContactListScreen({
                               </div>
 
                               <div className="md:col-span-3">
+                                <SavedPeoplePanel
+                                  lead={lead}
+                                  contact={contact}
+                                  hunterReady={hunter.configured && Boolean(lead.website?.trim())}
+                                  hunterMessages={personHunter}
+                                  onChange={(update) => onPatchContact(lead.id, update)}
+                                  onFindEmail={(person) => void handlePersonHunter(lead, contact, person)}
+                                />
+                              </div>
+
+                              <div>
+                                <label
+                                  htmlFor={`fac-email-${lead.id}`}
+                                  className="block text-xs font-medium text-[#0C2E3E] mb-1"
+                                >
+                                  Facility Email (front desk, admissions)
+                                </label>
+                                <input
+                                  id={`fac-email-${lead.id}`}
+                                  type="email"
+                                  value={lead.email ?? ''}
+                                  onChange={(e) => onUpdateLead({ ...lead, email: e.target.value })}
+                                  placeholder="info@facility.org"
+                                  className="w-full px-3 py-2 text-sm bg-[#FFFFFF] border border-[#E8DED0] rounded-lg focus:outline-none focus:border-[#0C2E3E]"
+                                />
+                              </div>
+
+                              <div className="md:col-span-2">
                                 <label
                                   htmlFor={`fac-website-${lead.id}`}
                                   className="block text-xs font-medium text-[#0C2E3E] mb-1"
@@ -1288,9 +1557,7 @@ export function ContactListScreen({
                                 </div>
                                 <LookupResults
                                   state={rowLookup[lead.id]}
-                                  onUseEmail={(email) =>
-                                    onUpdateContact({ ...contact, email, updatedAt: new Date().toISOString() })
-                                  }
+                                  onUseEmail={(email) => onUpdateLead({ ...lead, email })}
                                   onUsePhone={(phone) =>
                                     onUpdateContact({ ...contact, directPhone: phone, updatedAt: new Date().toISOString() })
                                   }
@@ -1342,19 +1609,41 @@ export function ContactListScreen({
                                 ) : null}
                                 <HunterResults
                                   state={rowHunter[lead.id]}
-                                  onUse={(email) =>
-                                    onUpdateContact({ ...contact, email, updatedAt: new Date().toISOString() })
-                                  }
+                                  onUse={(found) => {
+                                    if (found.type === 'generic') {
+                                      onUpdateLead({ ...lead, email: found.email });
+                                    } else if (found.name && rowHunter[lead.id]?.result?.kind === 'domain') {
+                                      onPatchContact(lead.id, (c) =>
+                                        savePeople(c, [
+                                          { name: found.name, title: found.position, email: found.email, phone: '', source: 'Hunter.io' },
+                                        ]),
+                                      );
+                                    } else {
+                                      onPatchContact(lead.id, (c) => {
+                                        const main = c.people?.find((p) => isMainPerson(c, p));
+                                        const next = { ...c, email: found.email, updatedAt: new Date().toISOString() };
+                                        return main ? updatePerson(next, main.id, { email: found.email }) : next;
+                                      });
+                                    }
+                                  }}
                                 />
                                 <PeopleResults
                                   state={rowPeople[lead.id]}
                                   onUse={(person) =>
-                                    onUpdateContact({
-                                      ...contact,
-                                      caseManagerName: personLabel(person),
-                                      title: `${person.role} (NPI Registry — confirm on call)`,
-                                      directPhone: person.phone || contact.directPhone,
-                                      updatedAt: new Date().toISOString(),
+                                    onPatchContact(lead.id, (c) => {
+                                      const saved = savePeople(c, [
+                                        {
+                                          name: personLabel(person),
+                                          title: person.role,
+                                          email: '',
+                                          phone: person.phone,
+                                          source: 'NPI Registry',
+                                          npi: person.npi,
+                                          lastUpdated: person.lastUpdated,
+                                        },
+                                      ]);
+                                      const entry = saved.people?.find((p) => p.npi === person.npi);
+                                      return entry ? setMainPerson(saved, entry.id) : saved;
                                     })
                                   }
                                 />
@@ -1487,7 +1776,7 @@ function LookupResults({
               <span className="text-[#5F6F76]">(different organization domain)</span>
             ) : null}
             <button type="button" onClick={() => onUseEmail(found.email)} className="text-[#B47D12] font-semibold hover:underline">
-              Use email
+              Use as facility email
             </button>
             <a href={found.source} target="_blank" rel="noreferrer noopener" className="text-[#5F6F76] hover:underline">
               source
@@ -1521,8 +1810,9 @@ function PeopleResults({
   return (
     <div className="mt-2 p-3 bg-[#FFFFFF] border border-[#E8DED0] rounded-lg space-y-2 text-xs">
       <p className="text-[#5F6F76]">
-        Registered at this address in the NPI Registry. Listing a work address does not
-        guarantee they handle discharges, so confirm on the call.
+        Registered at this address in the NPI Registry. Everyone with a recent record was
+        saved to the case manager list above. Listing a work address does not guarantee
+        they handle discharges, so confirm on the call.
       </p>
       <ul className="space-y-1.5">
         {result.people.map((person) => (
@@ -1552,7 +1842,7 @@ function HunterResults({
   onUse,
 }: {
   state?: { loading: boolean; result?: HunterResult; error?: string };
-  onUse: (email: string) => void;
+  onUse: (email: HunterResult['emails'][number]) => void;
 }) {
   if (!state || state.loading) return null;
   if (state.error) return <p className="mt-2 text-xs text-[#8C3B32]">{state.error}</p>;
@@ -1581,12 +1871,413 @@ function HunterResults({
             <span className={e.confidence >= MIN_CONFIDENCE ? 'text-[#2D6A4F]' : 'text-[#8C3B32]'}>
               {e.confidence}% confidence{e.status ? ` · ${e.status}` : ''}
             </span>
-            <button type="button" onClick={() => onUse(e.email)} className="text-[#B47D12] font-semibold hover:underline">
-              Use email
+            <button type="button" onClick={() => onUse(e)} className="text-[#B47D12] font-semibold hover:underline">
+              {e.type === 'generic'
+                ? 'Use as facility email'
+                : result.kind === 'domain' && e.name
+                  ? 'Save person'
+                  : 'Use as case manager email'}
             </button>
           </li>
         ))}
       </ul>
     </div>
+  );
+}
+
+type PersonDraft = {
+  name: string;
+  title: string;
+  email: string;
+  phone: string;
+  profileUrl: string;
+  source: PersonSource;
+  confirmed: boolean;
+};
+
+const EMPTY_PERSON: PersonDraft = {
+  name: '',
+  title: 'Case Manager',
+  email: '',
+  phone: '',
+  profileUrl: '',
+  source: 'LinkedIn',
+  confirmed: false,
+};
+
+const PERSON_INPUT =
+  'w-full px-2.5 py-1.5 text-xs bg-[#FFFFFF] border border-[#E8DED0] rounded-lg focus:outline-none focus:border-[#0C2E3E]';
+
+function PersonForm({
+  idPrefix,
+  initial,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  idPrefix: string;
+  initial: PersonDraft;
+  submitLabel: string;
+  onSubmit: (draft: PersonDraft) => void;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState<PersonDraft>(initial);
+  const set = <K extends keyof PersonDraft>(key: K, value: PersonDraft[K]) =>
+    setDraft((d) => ({ ...d, [key]: value }));
+  const fields: Array<[keyof PersonDraft, string, string, string]> = [
+    ['name', 'Name', 'text', 'Full name, credentials'],
+    ['title', 'Title', 'text', 'e.g. RN Case Manager'],
+    ['email', 'Email', 'email', 'name@facility.org'],
+    ['phone', 'Phone', 'tel', '(562) 555-0100'],
+    ['profileUrl', 'LinkedIn or profile link', 'url', 'https://www.linkedin.com/in/...'],
+  ];
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (draft.name.trim()) onSubmit(draft);
+      }}
+      className="p-3 bg-[#FFFFFF] border border-[#E8DED0] rounded-lg grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+    >
+      {fields.map(([key, label, type, placeholder]) => (
+        <div key={key} className={key === 'profileUrl' ? 'sm:col-span-2' : ''}>
+          <label htmlFor={`${idPrefix}-${key}`} className="block text-xs font-medium text-[#0C2E3E] mb-1">
+            {label}
+            {key === 'name' ? <span aria-hidden="true"> *</span> : null}
+          </label>
+          <input
+            id={`${idPrefix}-${key}`}
+            type={type}
+            required={key === 'name'}
+            value={draft[key] as string}
+            onChange={(e) => set(key, e.target.value as never)}
+            placeholder={placeholder}
+            className={PERSON_INPUT}
+          />
+        </div>
+      ))}
+      <div>
+        <label htmlFor={`${idPrefix}-source`} className="block text-xs font-medium text-[#0C2E3E] mb-1">
+          Where you found them
+        </label>
+        <select
+          id={`${idPrefix}-source`}
+          value={draft.source}
+          onChange={(e) => set('source', e.target.value as PersonSource)}
+          className={PERSON_INPUT}
+        >
+          {PERSON_SOURCES.map((src) => (
+            <option key={src} value={src}>
+              {src}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className="sm:col-span-3 inline-flex items-center gap-2 text-xs text-[#26363D]">
+        <input
+          type="checkbox"
+          checked={draft.confirmed}
+          onChange={(e) => set('confirmed', e.target.checked)}
+          className="accent-[#2D6A4F]"
+        />
+        Confirmed they work here as a case manager (call, email reply, or current job on their profile)
+      </label>
+      <div className="sm:col-span-3 flex gap-2">
+        <button type="submit" className="solvera-primary-btn px-3.5 py-1.5 text-xs rounded-lg">
+          {submitLabel}
+        </button>
+        <button type="button" onClick={onCancel} className="solvera-secondary-btn px-3.5 py-1.5 text-xs rounded-lg">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function SavedPeoplePanel({
+  lead,
+  contact,
+  hunterReady,
+  hunterMessages,
+  onChange,
+  onFindEmail,
+}: {
+  lead: Lead;
+  contact: Contact;
+  hunterReady: boolean;
+  hunterMessages: Record<string, string>;
+  onChange: (update: (contact: Contact) => Contact) => void;
+  onFindEmail: (person: SavedPerson) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const people = [...(contact.people ?? [])].sort(
+    (a, b) =>
+      Number(isMainPerson(contact, b)) - Number(isMainPerson(contact, a)) ||
+      Number(b.confirmed) - Number(a.confirmed),
+  );
+  const confirmedCount = people.filter((p) => p.confirmed).length;
+
+  const addPerson = (draft: PersonDraft) => {
+    onChange((c) => {
+      let next = savePeople(c, [
+        {
+          name: draft.name.trim(),
+          title: draft.title.trim(),
+          email: draft.email.trim(),
+          phone: draft.phone.trim(),
+          source: draft.source,
+          profileUrl: draft.profileUrl.trim() || undefined,
+        },
+      ]);
+      const entry = next.people?.find(
+        (p) => p.name.trim().toLowerCase() === draft.name.trim().toLowerCase(),
+      );
+      if (entry) {
+        if (draft.confirmed) next = updatePerson(next, entry.id, { confirmed: true });
+        // The first person saved for a facility becomes its main case manager
+        if (!next.caseManagerName.trim()) next = setMainPerson(next, entry.id);
+      }
+      return { ...next, updatedAt: new Date().toISOString() };
+    });
+    setAdding(false);
+  };
+
+  return (
+    <section
+      aria-labelledby={`people-${lead.id}`}
+      className="p-3.5 bg-[#F4EEE4]/60 border border-[#E8DED0] rounded-lg space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id={`people-${lead.id}`} className="text-sm font-semibold text-[#0C2E3E] inline-flex items-center gap-1.5">
+          <Users className="w-4 h-4 text-[#C78F22]" aria-hidden="true" />
+          Case managers &amp; staff ({people.length})
+          {people.length ? (
+            <span className="text-xs font-normal text-[#5F6F76]">· {confirmedCount} confirmed</span>
+          ) : null}
+        </h3>
+        <button
+          type="button"
+          onClick={() => setAdding((v) => !v)}
+          aria-expanded={adding}
+          className="solvera-secondary-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+          Add person
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="text-[#5F6F76]">Look for more people:</span>
+        {facilitySearchLinks(lead).map((link) => (
+          <a
+            key={link.url}
+            href={link.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center gap-1 text-[#0C2E3E] font-medium hover:text-[#B47D12] hover:underline"
+          >
+            {link.label}
+            <ExternalLink className="w-3 h-3" aria-hidden="true" />
+          </a>
+        ))}
+      </div>
+
+      {adding ? (
+        <PersonForm
+          idPrefix={`add-person-${lead.id}`}
+          initial={EMPTY_PERSON}
+          submitLabel="Save person"
+          onSubmit={addPerson}
+          onCancel={() => setAdding(false)}
+        />
+      ) : null}
+
+      {people.length === 0 && !adding ? (
+        <p className="text-xs text-[#5F6F76]">
+          No one saved yet. Use Find social workers &amp; case managers below, or search LinkedIn and
+          add the people you find.
+        </p>
+      ) : null}
+
+      <ul className="space-y-2">
+        {people.map((person) => {
+          const main = isMainPerson(contact, person);
+          if (editingId === person.id) {
+            return (
+              <li key={person.id}>
+                <PersonForm
+                  idPrefix={`edit-person-${person.id}`}
+                  initial={{
+                    name: person.name,
+                    title: person.title,
+                    email: person.email,
+                    phone: person.phone,
+                    profileUrl: person.profileUrl ?? '',
+                    source: person.source,
+                    confirmed: person.confirmed,
+                  }}
+                  submitLabel="Save changes"
+                  onSubmit={(draft) => {
+                    onChange((c) =>
+                      updatePerson(c, person.id, {
+                        name: draft.name.trim(),
+                        title: draft.title.trim(),
+                        email: draft.email.trim(),
+                        phone: draft.phone.trim(),
+                        profileUrl: draft.profileUrl.trim() || undefined,
+                        source: draft.source,
+                        ...(draft.confirmed !== person.confirmed ? { confirmed: draft.confirmed } : {}),
+                      }),
+                    );
+                    setEditingId(null);
+                  }}
+                  onCancel={() => setEditingId(null)}
+                />
+              </li>
+            );
+          }
+          return (
+            <li
+              key={person.id}
+              className={`p-2.5 bg-[#FFFFFF] border rounded-lg text-xs space-y-1.5 ${
+                person.confirmed ? 'border-[#2D6A4F]/40' : 'border-[#E8DED0]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="text-sm font-medium text-[#0C2E3E]">{person.name}</span>
+                {main ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C78F22]/15 text-[#8A6212] font-semibold">
+                    <Star className="w-3 h-3" aria-hidden="true" />
+                    Main contact
+                  </span>
+                ) : null}
+                {person.confirmed ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2D6A4F]/10 text-[#2D6A4F] font-semibold">
+                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                    Confirmed
+                  </span>
+                ) : (
+                  <span className="text-[#8A6212]">Not confirmed yet</span>
+                )}
+                <span className="text-[#5F6F76]">
+                  {person.title ? `${person.title} · ` : ''}from {person.source}
+                  {person.lastUpdated ? ` (record updated ${person.lastUpdated})` : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#26363D]">
+                {person.email ? (
+                  <a href={`mailto:${person.email}`} className="hover:text-[#B47D12] hover:underline">
+                    {person.email}
+                  </a>
+                ) : (
+                  <span className="italic text-[#5F6F76]">No email</span>
+                )}
+                {person.phone ? <span className="font-mono tabular-nums">{person.phone}</span> : null}
+                {personSearchLinks(person, lead).map((link) => (
+                  <a
+                    key={link.label}
+                    href={link.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    aria-label={`${link.label} for ${person.name}`}
+                    className="inline-flex items-center gap-0.5 text-[#5F6F76] hover:text-[#B47D12] hover:underline"
+                  >
+                    {link.label}
+                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                  </a>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5">
+                <label className="inline-flex items-center gap-1.5 text-[#26363D]">
+                  <input
+                    type="checkbox"
+                    checked={person.confirmed}
+                    onChange={(e) =>
+                      onChange((c) => updatePerson(c, person.id, { confirmed: e.target.checked }))
+                    }
+                    className="accent-[#2D6A4F]"
+                  />
+                  Confirmed
+                </label>
+                {!main ? (
+                  <button
+                    type="button"
+                    onClick={() => onChange((c) => setMainPerson(c, person.id))}
+                    className="text-[#B47D12] font-semibold hover:underline"
+                  >
+                    Make main contact
+                  </button>
+                ) : null}
+                {hunterReady && !person.email ? (
+                  <button
+                    type="button"
+                    onClick={() => onFindEmail(person)}
+                    disabled={hunterMessages[person.id] === 'Asking Hunter.io...'}
+                    className="text-[#0C2E3E] font-semibold hover:underline disabled:opacity-50"
+                  >
+                    Find email (1 Hunter credit)
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setEditingId(person.id)}
+                  className="text-[#0C2E3E] hover:underline"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`Remove ${person.name} from this facility's list?`)) {
+                      onChange((c) => removePerson(c, person.id));
+                    }
+                  }}
+                  aria-label={`Remove ${person.name}`}
+                  className="text-[#8C3B32] hover:underline"
+                >
+                  Remove
+                </button>
+              </div>
+              {hunterMessages[person.id] ? (
+                <p role="status" className="text-[#5F6F76]">
+                  {hunterMessages[person.id]}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function SentBadge({ lead, contact }: { lead: Lead; contact: Contact }) {
+  const state = sentState(lead, contact);
+  if (state === 'new') {
+    return (
+      <div className="mt-1">
+        <span className="inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#1F5F8B]/10 text-[#1F5F8B]">
+          New, not sent
+        </span>
+      </div>
+    );
+  }
+  if (state === 'updated') {
+    const changes = changesSinceSent(lead, contact);
+    return (
+      <div className="mt-1 max-w-[180px]">
+        <span
+          title={changes.join('\n')}
+          className="inline-block px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#C78F22]/15 text-[#8A6212]"
+        >
+          Updated since sent
+        </span>
+        <div className="text-[11px] text-[#8A6212] mt-0.5 line-clamp-2">{changes.join('; ')}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1 text-[11px] text-[#5F6F76]">Sent {contact.sent?.batch}</div>
   );
 }

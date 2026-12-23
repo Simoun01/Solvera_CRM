@@ -35,6 +35,9 @@ export function buildSearchDocument(
     contact?.status,
     contact?.notes,
   ];
+  for (const person of contact?.people ?? []) {
+    parts.push(person.name, person.title, person.email, person.phone, person.source);
+  }
   for (const call of calls) {
     parts.push(call.facilityName, call.transcript, call.nextAction, call.followUpDate);
     if (call.summary) {

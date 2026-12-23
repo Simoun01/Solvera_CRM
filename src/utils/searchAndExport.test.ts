@@ -4,11 +4,13 @@ import type { CallRecord, Contact, Lead } from '../types';
 import { buildSearchDocument, groupCallsByLead, matchesSearch } from './search';
 import { buildGhlCsv, GHL_HEADERS, GHL_UPLOAD_TAG, splitAddress, splitName, toE164 } from './ghlExport';
 import { addLeadsToContactsState, removeSampleRecords, restoreContactsState } from './storage';
-import { applyLookupToContact } from './websiteLookup';
+import { applyLookupToContact, bestEmail } from './websiteLookup';
+import { facilitySearchLinks, isMainConfirmed, removePerson, savePeople, setMainPerson, updatePerson } from './people';
 import { applyPeopleToContact } from './npiPeople';
 import { parseAddress, streetKey } from '../../server-lib/npiPeople.js';
 import { domainFromWebsite, splitPersonName } from '../../server-lib/hunter.js';
-import { applyHunterToContact } from './hunter';
+import { applyHunterToContact, hunterFacilityEmail } from './hunter';
+import { changesSinceSent, markSent, sentBatches, sentState } from './sent';
 
 const lead = (id: string, name: string, category: Lead['category'], address: string, phone: string): Lead => ({
   id, name, category, address, phone, lat: 33.9, lng: -118.1, distanceMiles: 1,
@@ -110,7 +112,7 @@ test('CSV quotes values, blocks formulas and skips contacts GHL would reject', (
   assert.ok(result.csv.includes(`"'=HYPERLINK(""x"")"`));
   assert.ok(result.csv.includes('"Said ""hi"",\nthen left\n\nDirect phone as entered: 562-555-0145 x22"'));
   assert.ok(result.csv.includes(',+15625550145,'));
-  assert.ok(result.csv.includes(`"${GHL_UPLOAD_TAG}, solvera lead, snf, referral source"`));
+  assert.ok(result.csv.includes(`"${GHL_UPLOAD_TAG}, solvera lead, snf, referral source, case manager to confirm, new contact"`));
 });
 
 test('adding many leads keeps their order and skips ones already saved', () => {
@@ -133,7 +135,8 @@ test('website lookup fills empty fields only and records findings in notes', () 
   };
   const lead = leads[1];
   const filled = applyLookupToContact({ ...contacts[1], directPhone: lead.phone }, lead, result, now);
-  assert.equal(filled.email, 'casemgmt@valleygeneral.org');
+  assert.equal(filled.email, contacts[1].email); // the case manager's email is left alone
+  assert.equal(bestEmail(result), 'casemgmt@valleygeneral.org'); // goes to the facility email
   assert.equal(filled.directPhone, '(310) 900-8630');
   assert.equal(filled.webLookupAt, now.toISOString());
   assert.match(filled.notes, /^Prefers email\n\n\[Website lookup Dec 24, 2026\]\nEmails: casemgmt@valleygeneral.org, someone@other.org\nCase Management: \(310\) 900-8630\nSource: https:\/\/valleygeneral.org\/contact$/);
@@ -143,17 +146,16 @@ test('website lookup fills empty fields only and records findings in notes', () 
   assert.equal(kept.directPhone, contacts[0].directPhone); // a real direct line is kept
 
   const noOwnDomain = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [result.emails[1]], contacts: [] }, now);
-  assert.equal(noOwnDomain.email, ''); // other-domain emails are only noted
+  assert.equal(bestEmail({ ...result, emails: [result.emails[1]], contacts: [] }), ''); // other-domain emails are only noted
+  assert.equal(noOwnDomain.email, contacts[2].email);
 
   const again = applyLookupToContact({ ...filled, notes: `${filled.notes}\n\nCall back Friday` }, lead, result, now);
   assert.equal(again.notes.match(/\[Website lookup/g)?.length, 1);
   assert.match(again.notes, /^Prefers email\n\nCall back Friday\n\n\[Website lookup/);
 
   const personal = (email: string) => ({ email, source: 'https://x.org', score: 50 });
-  const staffOnly = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [personal('jdoe@x.org'), personal('asmith@x.org')], contacts: [] }, now);
-  assert.equal(staffOnly.email, ''); // two individual addresses: let a person choose
-  const single = applyLookupToContact(contacts[2], leads[2], { ...result, emails: [personal('jdoe@x.org')], contacts: [] }, now);
-  assert.equal(single.email, 'jdoe@x.org');
+  assert.equal(bestEmail({ ...result, emails: [personal('jdoe@x.org'), personal('asmith@x.org')], contacts: [] }), ''); // two individual addresses: let a person choose
+  assert.equal(bestEmail({ ...result, emails: [personal('jdoe@x.org')], contacts: [] }), 'jdoe@x.org');
 
   const failed = applyLookupToContact(contacts[2], leads[2], { emails: [], contacts: [], pagesChecked: 0, error: 'Timed out' }, now);
   assert.equal(failed.notes, '');
@@ -229,4 +231,96 @@ test('restoreContactsState puts reset contacts back without duplicating re-added
   assert.deepEqual(next.leads.map((l) => l.id), ['a', 'b', 'c']);
   assert.deepEqual(next.contacts.map((c) => c.leadId), ['a', 'b', 'c']);
   assert.equal(next.contacts[1].caseManagerName, 'new');
+});
+
+test('saved people: NPI finds are saved, confirmed and exported without losing anyone', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const base = { ...contacts[2], caseManagerName: '', email: '', people: undefined };
+  const npi = (name: string, npiNo: string, lastUpdated: string) => ({
+    npi: npiNo, name, credential: 'LCSW', role: 'Clinical Social Worker', phone: '(562) 555-0100', lastUpdated, source: '',
+  });
+  const found = applyPeopleToContact(base, { people: [npi('Ana Cruz', '1', '2025-05-01'), npi('Old Timer', '2', '2015-01-01'), npi('Ben Lee', '3', '2024-02-02')] }, now);
+  assert.deepEqual(found.people?.map((p) => p.name), ['Ana Cruz, LCSW', 'Ben Lee, LCSW']); // stale record not saved
+  assert.equal(found.caseManagerName, 'Ana Cruz, LCSW');
+  assert.equal(isMainConfirmed(found), false);
+
+  // Searching again does not duplicate, and keeps a confirmation
+  const ana = found.people![0];
+  const confirmed = updatePerson(found, ana.id, { confirmed: true, email: 'ana.cruz@facility.org' }, now);
+  assert.equal(confirmed.email, 'ana.cruz@facility.org'); // main contact fields follow
+  assert.ok(!confirmed.title.includes('confirm on call'));
+  assert.equal(isMainConfirmed(confirmed), true);
+  const again = applyPeopleToContact(confirmed, { people: [npi('Ana Cruz', '1', '2025-05-01')] }, now);
+  assert.equal(again.people?.length, 2);
+  assert.equal(again.people![0].confirmed, true);
+
+  // Someone found on LinkedIn by hand matches by name
+  const linked = savePeople(again, [{ name: 'ben lee', title: 'RN Case Manager', email: '', phone: '', source: 'LinkedIn', profileUrl: 'https://linkedin.com/in/benlee' }], now);
+  assert.equal(linked.people?.length, 2);
+  assert.equal(linked.people![1].profileUrl, 'https://linkedin.com/in/benlee');
+
+  const csv = buildGhlCsv([{ lead: leads[2], contact: linked, calls: [] }]).csv;
+  assert.ok(csv.includes('verified case manager'));
+  assert.ok(csv.includes('Ben Lee, LCSW · Clinical Social Worker · (562) 555-0100 · NPI Registry, not confirmed'));
+
+  const benMain = setMainPerson(linked, linked.people![1].id, now);
+  assert.equal(benMain.caseManagerName, 'Ben Lee, LCSW');
+  assert.match(benMain.title, /confirm on call/);
+  const removed = removePerson(benMain, linked.people![1].id, now);
+  assert.equal(removed.caseManagerName, '');
+  assert.equal(removed.people?.length, 1);
+
+  const links = facilitySearchLinks({ ...leads[2], name: 'Kaiser Permanente Downey Medical Center' });
+  assert.ok(links[0].url.startsWith('https://www.linkedin.com/search/results/people/?keywords=case%20manager%20Kaiser'));
+});
+
+test('Hunter domain search saves relevant named staff and finds the facility inbox', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const e = (email: string, name: string, position: string, type: string, confidence = 90) =>
+    ({ email, name, position, type, confidence, status: 'valid', source: '' });
+  const result = {
+    kind: 'domain' as const,
+    domain: 'facility.org',
+    emails: [
+      e('info@facility.org', '', '', 'generic'),
+      e('jane.doe@facility.org', 'Jane Doe', 'Discharge Planner', 'personal'),
+      e('cfo@facility.org', 'Rich Money', 'Chief Financial Officer', 'personal'),
+      e('guess@facility.org', 'Low Conf', 'Case Manager', 'personal', 40),
+    ],
+  };
+  const next = applyHunterToContact({ ...contacts[2], email: '', people: [] }, result, now);
+  assert.deepEqual(next.people?.map((p) => `${p.name}|${p.email}|${p.source}`), ['Jane Doe|jane.doe@facility.org|Hunter.io']);
+  assert.equal(next.email, ''); // a domain search never sets the case manager's email
+  assert.equal(hunterFacilityEmail(result), 'info@facility.org');
+});
+
+test('sent tracking: only new contacts and new findings count as unsent', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const lead = { ...leads[2], email: '' };
+  const contact = { ...contacts[2], caseManagerName: '', email: '', people: [] };
+  assert.equal(sentState(lead, contact), 'new');
+
+  const sent = markSent(lead, contact, '2026-12-24 10:00', now);
+  assert.equal(sentState(lead, sent), 'sent');
+  assert.deepEqual(changesSinceSent(lead, sent), []);
+  // Notes or status changes are not new information for the client
+  assert.equal(sentState(lead, { ...sent, notes: 'called', status: 'Contacted' }), 'sent');
+
+  const withEmail = { ...lead, email: 'info@facility.org' };
+  assert.equal(sentState(withEmail, sent), 'updated');
+  assert.deepEqual(changesSinceSent(withEmail, sent), ['facility email: info@facility.org']);
+
+  const found = savePeople(sent, [{ name: 'Ana Cruz', title: 'Case Manager', email: '', phone: '', source: 'LinkedIn' }], now);
+  assert.deepEqual(changesSinceSent(lead, found), ['1 new case manager: Ana Cruz']);
+  const resent = markSent(lead, found, '2026-12-25 09:00', now);
+  assert.equal(sentState(lead, resent), 'sent');
+  const confirmed = updatePerson(resent, resent.people![0].id, { confirmed: true }, now);
+  assert.deepEqual(changesSinceSent(lead, confirmed), ['confirmed: Ana Cruz']);
+
+  const batches = sentBatches([sent, resent, { ...contacts[0] }]);
+  assert.deepEqual(batches.map((b) => `${b.batch}:${b.count}`), ['2026-12-24 10:00:1', '2026-12-25 09:00:1']);
+
+  const csv = buildGhlCsv([{ lead: withEmail, contact: sent, calls: [] }], { batch: '2026-12-25 09:00' }).csv;
+  assert.ok(csv.includes('updated info, kam batch 2026-12-25 09:00'));
+  assert.ok(csv.includes(',Updated,facility email: info@facility.org'));
 });
