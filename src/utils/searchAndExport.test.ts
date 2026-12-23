@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CallRecord, Contact, Lead } from '../types';
 import { buildSearchDocument, groupCallsByLead, matchesSearch } from './search';
 import { buildGhlCsv, GHL_HEADERS, GHL_UPLOAD_TAG, splitAddress, splitName, toE164 } from './ghlExport';
-import { addLeadsToContactsState, removeSampleRecords } from './storage';
+import { addLeadsToContactsState, removeSampleRecords, restoreContactsState } from './storage';
 import { applyLookupToContact } from './websiteLookup';
 import { applyPeopleToContact } from './npiPeople';
 import { parseAddress, streetKey } from '../../server-lib/npiPeople.js';
@@ -217,4 +217,16 @@ test('Hunter results fill only confident emails and replace earlier notes', () =
   assert.deepEqual(splitPersonName('Breanna Rodriguez, LCSW'), { first: 'Breanna', last: 'Rodriguez' });
   assert.deepEqual(splitPersonName('Charmaine Dorsey MSW'), { first: 'Charmaine', last: 'Dorsey' });
   assert.equal(splitPersonName('Madonna'), null);
+});
+
+test('restoreContactsState puts reset contacts back without duplicating re-added ones', () => {
+  const lead = (id: string) => ({ id, name: id }) as Lead;
+  const contact = (id: string) => ({ leadId: id, caseManagerName: `cm-${id}` }) as Contact;
+  const removed = { leads: [lead('a'), lead('b')], contacts: [contact('a'), contact('b')] };
+  // 'b' was added again after the reset; it must not be duplicated or overwritten
+  const current = { leads: [lead('b'), lead('c')], contacts: [{ ...contact('b'), caseManagerName: 'new' }, contact('c')] };
+  const next = restoreContactsState(current.leads, current.contacts, removed);
+  assert.deepEqual(next.leads.map((l) => l.id), ['a', 'b', 'c']);
+  assert.deepEqual(next.contacts.map((c) => c.leadId), ['a', 'b', 'c']);
+  assert.equal(next.contacts[1].caseManagerName, 'new');
 });

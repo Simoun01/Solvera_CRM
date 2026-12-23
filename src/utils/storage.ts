@@ -291,3 +291,20 @@ export function blobToBase64Payload(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+/**
+ * Puts back contacts removed by a reset (Undo). Restored records go back on
+ * top in their original order; anything re-added since the reset is kept as is.
+ */
+export function restoreContactsState(
+  leads: Lead[],
+  contacts: Contact[],
+  removed: { leads: Lead[]; contacts: Contact[] },
+): { leads: Lead[]; contacts: Contact[] } {
+  const leadIds = new Set(leads.map((l) => l.id));
+  const contactIds = new Set(contacts.map((c) => c.leadId));
+  return {
+    leads: [...removed.leads.filter((l) => !leadIds.has(l.id)), ...leads],
+    contacts: [...removed.contacts.filter((c) => !contactIds.has(c.leadId)), ...contacts],
+  };
+}

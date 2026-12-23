@@ -508,7 +508,7 @@ export function FindLeadsScreen({
               id="radius-slider"
               type="range"
               min={3}
-              max={15}
+              max={50}
               step={1}
               value={radiusMiles}
               onChange={(e) => setRadiusMiles(Number(e.target.value))}
@@ -516,8 +516,8 @@ export function FindLeadsScreen({
             />
             <div className="flex justify-between text-xs text-[#5F6F76] tabular-nums">
               <span>3 mi</span>
-              <span>9 mi</span>
-              <span>15 mi</span>
+              <span>25 mi</span>
+              <span>50 mi</span>
             </div>
           </div>
 
@@ -769,7 +769,7 @@ export function FindLeadsScreen({
                   No facilities match your current filters
                 </p>
                 <p className="text-xs text-[#5F6F76]">
-                  Increase the radius slider up to 15 miles, enable more OSM
+                  Increase the radius slider up to 50 miles, enable more OSM
                   categories, or add a facility manually.
                 </p>
               </div>

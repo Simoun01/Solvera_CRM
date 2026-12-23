@@ -59,6 +59,8 @@ interface ContactListScreenProps {
   onUpdateLead: (lead: Lead) => void;
   onAddManualContact: (lead: Omit<Lead, 'id' | 'distanceMiles'>, contact: Partial<Contact>) => void;
   onDeleteContact: (leadId: string) => void;
+  onRemoveContacts: (leadIds: string[]) => void;
+  onRestoreContacts: (removed: { leads: Lead[]; contacts: Contact[] }) => void;
   onCallFacility: (leadId: string) => void;
 }
 
@@ -100,7 +102,7 @@ const DEFAULT_FILTERS: ContactFilters = {
   sort: 'added',
 };
 
-const DISTANCE_OPTIONS = [0, 3, 5, 10, 15, 25];
+const DISTANCE_OPTIONS = [0, 3, 5, 10, 15, 25, 35, 50];
 
 function matchesPresence(value: string, wanted: Presence): boolean {
   if (wanted === 'any') return true;
@@ -145,6 +147,8 @@ export function ContactListScreen({
   onUpdateLead,
   onAddManualContact,
   onDeleteContact,
+  onRemoveContacts,
+  onRestoreContacts,
   onCallFacility,
 }: ContactListScreenProps) {
   const [search, setSearch] = useState('');
@@ -163,6 +167,12 @@ export function ContactListScreen({
   };
   const [showAddForm, setShowAddForm] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
+  const [resetOpen, setResetOpen] = useState(false);
+  const [lastReset, setLastReset] = useState<{ leads: Lead[]; contacts: Contact[] } | null>(
+    null,
+  );
+  const resetPanelRef = useRef<HTMLDivElement | null>(null);
+  const resetButtonRef = useRef<HTMLButtonElement | null>(null);
   const [bulkLookup, setBulkLookup] = useState<{
     kind: 'website' | 'people' | 'hunter';
     running: boolean;
@@ -428,6 +438,44 @@ export function ContactListScreen({
     setShowAddForm(false);
   };
 
+  const shownCount = rows.length;
+  const canResetShown = shownCount > 0 && shownCount < contacts.length;
+
+  useEffect(() => {
+    if (resetOpen) {
+      resetPanelRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    }
+  }, [resetOpen]);
+
+  const closeResetPanel = () => {
+    setResetOpen(false);
+    resetButtonRef.current?.focus();
+  };
+
+  const handleResetList = (scope: 'all' | 'shown') => {
+    const targets = scope === 'all' ? contacts : rows.map((r) => r.contact);
+    const ids = new Set(targets.map((c) => c.leadId));
+    if (ids.size === 0) return;
+    setLastReset({
+      leads: leads.filter((l) => ids.has(l.id)),
+      contacts: contacts.filter((c) => ids.has(c.leadId)),
+    });
+    onRemoveContacts([...ids]);
+    setResetOpen(false);
+    setExportMessage('');
+    setBulkLookup(null);
+    setRowLookup({});
+    setRowPeople({});
+    setRowHunter({});
+    resetButtonRef.current?.focus();
+  };
+
+  const handleUndoReset = () => {
+    if (!lastReset) return;
+    onRestoreContacts(lastReset);
+    setLastReset(null);
+  };
+
   return (
     <section aria-labelledby="crm-heading" className="space-y-5">
       {/* Toolbar */}
@@ -536,8 +584,99 @@ export function ContactListScreen({
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Add Contact</span>
             </button>
+            <button
+              ref={resetButtonRef}
+              type="button"
+              onClick={() => setResetOpen((v) => !v)}
+              disabled={contacts.length === 0 || Boolean(bulkLookup?.running)}
+              aria-expanded={resetOpen}
+              aria-controls="reset-list-panel"
+              title="Clear contacts from this list. You can undo it right after."
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 border border-[#E8C4BE] text-[#A4372A] bg-[#FFFFFF] hover:bg-[#FBEDEA] disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              <span>Reset list</span>
+            </button>
           </div>
         </div>
+
+        {resetOpen ? (
+          <div
+            id="reset-list-panel"
+            ref={resetPanelRef}
+            role="alertdialog"
+            aria-labelledby="reset-list-title"
+            aria-describedby="reset-list-desc"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') closeResetPanel();
+            }}
+            className="border border-[#E8C4BE] bg-[#FBEDEA] rounded-lg p-4 space-y-3"
+          >
+            <div>
+              <p id="reset-list-title" className="text-sm font-semibold text-[#7A2A20]">
+                Reset the contact list?
+              </p>
+              <p id="reset-list-desc" className="text-sm text-[#5F4B47] mt-0.5">
+                {canResetShown
+                  ? `Remove all ${contacts.length} contacts, or only the ${shownCount} your search and filters show now.`
+                  : `This removes all ${contacts.length} contact${contacts.length === 1 ? '' : 's'}.`}{' '}
+                Their notes, emails and case manager details go with them. Calls in the Call
+                Log and their recordings are kept. You can undo right after.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={closeResetPanel}
+                className="solvera-secondary-btn px-3.5 py-2 text-sm rounded-lg"
+              >
+                Cancel
+              </button>
+              {canResetShown ? (
+                <button
+                  type="button"
+                  onClick={() => handleResetList('shown')}
+                  className="px-3.5 py-2 text-sm rounded-lg border border-[#A4372A] text-[#A4372A] bg-[#FFFFFF] hover:bg-[#FBEDEA]"
+                >
+                  Remove only the {shownCount} shown
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => handleResetList('all')}
+                className="px-3.5 py-2 text-sm rounded-lg bg-[#A4372A] text-[#FFFFFF] hover:bg-[#8A2D22]"
+              >
+                Remove all {contacts.length}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {lastReset ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-3 text-sm text-[#0C2E3E] bg-[#FBF8F1] border border-[#E8DED0] rounded-lg px-3 py-2"
+          >
+            <span>
+              Removed {lastReset.contacts.length} contact
+              {lastReset.contacts.length === 1 ? '' : 's'} from the list.
+            </span>
+            <button
+              type="button"
+              onClick={handleUndoReset}
+              className="font-semibold text-[#0C2E3E] underline underline-offset-2"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => setLastReset(null)}
+              className="text-[#5F6F76] underline underline-offset-2"
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
 
         <p role="status" className={exportMessage ? 'text-sm text-[#2D6A4F]' : 'sr-only'}>
           {exportMessage}

@@ -8,6 +8,7 @@ import {
   blobToPersistableAudioUrl,
   loadSavedData,
   loadSolveraLocation,
+  restoreContactsState,
   saveCalls,
   saveContacts,
   saveLeads,
@@ -151,6 +152,13 @@ export default function App() {
     setContacts((prev) => prev.filter((c) => !ids.has(c.leadId)));
     setLeads((prev) => prev.filter((l) => !ids.has(l.id)));
     if (expandedLeadId && ids.has(expandedLeadId)) setExpandedLeadId(null);
+  };
+
+  const handleRestoreContacts = (removed: { leads: Lead[]; contacts: Contact[] }) => {
+    setLeads((prev) => restoreContactsState(prev, [], { leads: removed.leads, contacts: [] }).leads);
+    setContacts(
+      (prev) => restoreContactsState([], prev, { leads: [], contacts: removed.contacts }).contacts,
+    );
   };
 
   const handleOpenContactInCrm = (leadId: string) => {
@@ -329,6 +337,8 @@ export default function App() {
             onUpdateLead={handleUpdateLead}
             onAddManualContact={handleAddManualContact}
             onDeleteContact={handleDeleteContact}
+            onRemoveContacts={handleRemoveContacts}
+            onRestoreContacts={handleRestoreContacts}
             onCallFacility={(leadId) => {
               setSelectedCallLeadId(leadId);
               setActiveScreen('call');
