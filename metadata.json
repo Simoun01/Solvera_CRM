@@ -1,0 +1,6 @@
+{
+  "name": "Solvera Lead & Call Console",
+  "description": "Senior-care referral lead discovery, CRM, call recording, and AI call transcription & summarization console for Solvera Recuperative Care in Bellflower, CA.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
