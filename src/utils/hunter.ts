@@ -62,11 +62,14 @@ const HUNTER_BLOCK = /\n*\[Hunter\.io [^\]\n]*\][^\n]*\n(?:.*\n)*?Source: .*(?:\
 
 /** A confident shared inbox (info@, admissions@) from a domain search: the facility email. */
 export function hunterFacilityEmail(result: HunterResult): string {
-  if (result.kind !== 'domain') return '';
-  const generic = result.emails.find(
+  return hunterFacilityEmailEntry(result)?.email ?? '';
+}
+
+export function hunterFacilityEmailEntry(result: HunterResult): HunterEmail | undefined {
+  if (result.kind !== 'domain') return undefined;
+  return result.emails.find(
     (e) => e.type === 'generic' && e.confidence >= MIN_CONFIDENCE && e.status !== 'invalid',
   );
-  return generic?.email ?? '';
 }
 
 /**
@@ -81,7 +84,9 @@ export function applyHunterToContact(contact: Contact, result: HunterResult, now
     if (!contact.email.trim()) next.email = best.email;
     const main = mainPerson(contact);
     if (main && !main.email) {
-      next.people = (next.people ?? []).map((p) => (p.id === main.id ? { ...p, email: best.email } : p));
+      next.people = (next.people ?? []).map((p) =>
+        p.id === main.id ? { ...p, email: best.email, emailSource: best.source || undefined } : p,
+      );
     }
   }
   if (result.kind === 'domain') {
@@ -89,7 +94,14 @@ export function applyHunterToContact(contact: Contact, result: HunterResult, now
       next,
       result.emails
         .filter((e) => e.type !== 'generic' && e.name && RELEVANT_POSITION.test(e.position) && e.confidence >= MIN_CONFIDENCE)
-        .map((e) => ({ name: e.name, title: e.position, email: e.email, phone: '', source: 'Hunter.io' as const })),
+        .map((e) => ({
+          name: e.name,
+          title: e.position,
+          email: e.email,
+          emailSource: e.source || undefined,
+          phone: '',
+          source: 'Hunter.io' as const,
+        })),
       now,
     );
   }

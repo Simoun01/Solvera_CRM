@@ -51,6 +51,7 @@ export function savePeople(
         ...old,
         title: old.title || person.title,
         email: old.email || person.email,
+        emailSource: old.email ? old.emailSource : person.emailSource,
         phone: old.phone || person.phone,
         profileUrl: old.profileUrl || person.profileUrl,
         npi: old.npi || person.npi,
@@ -197,4 +198,74 @@ export function describePerson(person: SavedPerson): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+/** Opens the user's email app with a short, editable intro to this person. */
+export function mailtoLink(person: Pick<SavedPerson, 'name' | 'email'>, lead: Lead): string {
+  const first = person.name.split(',')[0].trim().split(/\s+/)[0] ?? '';
+  const subject = 'Recuperative care referrals – Solvera Recuperative Care (Bellflower)';
+  const body = [
+    first ? `Hi ${first},` : 'Hello,',
+    '',
+    `I'm reaching out from Solvera Recuperative Care in Bellflower. We work with discharge planners at facilities like ${lead.name} to place patients who need a safe place to recover after discharge.`,
+    '',
+    'Would you be open to a quick call about how we can help your patients?',
+    '',
+  ].join('\n');
+  return `mailto:${person.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+/** A tel: link for phones like "(562) 657-8590" or "+1-562-657-9000 ext 12". */
+export function telLink(phone: string): string {
+  const main = phone.split(/\s*(?:ext\.?|x|#)\s*/i)[0];
+  const digits = main.replace(/\D/g, '');
+  if (digits.length < 10) return '';
+  return `tel:${digits.length === 10 ? `+1${digits}` : `+${digits}`}`;
+}
+
+/** "kp.org/…/contact" style label for a source link. */
+export function sourceLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+/** Everyone saved, plus a main case manager typed by hand who is not in the list. */
+export function contactPeople(contact: Contact): SavedPerson[] {
+  const people = contact.people ?? [];
+  if (!contact.caseManagerName.trim() || people.some((p) => isMainPerson(contact, p))) return people;
+  return [
+    {
+      id: `main-${contact.leadId}`,
+      name: contact.caseManagerName,
+      title: contact.title.replace(UNCONFIRMED_SUFFIX, '').trim(),
+      email: contact.email,
+      phone: contact.directPhone,
+      source: 'Other',
+      confirmed: false,
+      addedAt: contact.updatedAt ?? '',
+    },
+    ...people,
+  ];
+}
+
+/** Facilities each person is listed at, keyed by NPI number or name. */
+export function facilitiesByPerson(contacts: Contact[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const contact of contacts) {
+    for (const person of contactPeople(contact)) {
+      const key = person.npi ? `npi:${person.npi}` : `name:${personKey(person.name)}`;
+      const list = map.get(key) ?? [];
+      if (!list.includes(contact.leadId)) list.push(contact.leadId);
+      map.set(key, list);
+    }
+  }
+  return map;
+}
+
+export function personLookupKey(person: SavedPerson): string {
+  return person.npi ? `npi:${person.npi}` : `name:${personKey(person.name)}`;
 }

@@ -47,10 +47,15 @@ const digits = (phone: string) => phone.replace(/\D/g, '').replace(/^1(?=\d{10}$
  * Individual staff addresses are left for a person to choose.
  */
 export function bestEmail(result: WebsiteLookupResult): string {
+  return bestEmailEntry(result)?.email ?? '';
+}
+
+/** bestEmail with the page it was found on. */
+export function bestEmailEntry(result: WebsiteLookupResult): FoundEmail | undefined {
   const ownDomain = result.emails.filter((e) => e.score >= 50);
   const roleInbox = ownDomain.find((e) => e.score >= 70);
-  if (roleInbox) return roleInbox.email;
-  return ownDomain.length === 1 ? ownDomain[0].email : '';
+  if (roleInbox) return roleInbox;
+  return ownDomain.length === 1 ? ownDomain[0] : undefined;
 }
 
 const LOOKUP_BLOCK = /\n*\[Website lookup [^\]\n]*\]\n(?:.*\n)*?Source: .*(?:\n|$)/g;

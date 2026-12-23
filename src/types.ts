@@ -25,6 +25,8 @@ export interface Lead {
   address: string;
   phone: string;
   email?: string;
+  /** Page where the facility email was found. */
+  emailSource?: string;
   website?: string;
   lat: number;
   lng: number;
@@ -49,6 +51,8 @@ export interface SavedPerson {
   name: string;
   title: string;
   email: string;
+  /** Page where the email was found (facility site, Hunter.io source, profile). */
+  emailSource?: string;
   phone: string;
   source: PersonSource;
   /** LinkedIn profile or other page that shows the person works there. */

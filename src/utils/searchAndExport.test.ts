@@ -5,7 +5,7 @@ import { buildSearchDocument, groupCallsByLead, matchesSearch } from './search';
 import { buildGhlCsv, GHL_HEADERS, GHL_UPLOAD_TAG, splitAddress, splitName, toE164 } from './ghlExport';
 import { addLeadsToContactsState, removeSampleRecords, restoreContactsState } from './storage';
 import { applyLookupToContact, bestEmail } from './websiteLookup';
-import { facilitySearchLinks, isMainConfirmed, removePerson, savePeople, setMainPerson, updatePerson } from './people';
+import { contactPeople, facilitiesByPerson, facilitySearchLinks, isMainConfirmed, mailtoLink, removePerson, savePeople, setMainPerson, sourceLabel, telLink, updatePerson } from './people';
 import { applyPeopleToContact } from './npiPeople';
 import { parseAddress, streetKey } from '../../server-lib/npiPeople.js';
 import { domainFromWebsite, splitPersonName } from '../../server-lib/hunter.js';
@@ -323,4 +323,32 @@ test('sent tracking: only new contacts and new findings count as unsent', () => 
   const csv = buildGhlCsv([{ lead: withEmail, contact: sent, calls: [] }], { batch: '2026-12-25 09:00' }).csv;
   assert.ok(csv.includes('updated info, kam batch 2026-12-25 09:00'));
   assert.ok(csv.includes(',Updated,facility email: info@facility.org'));
+});
+
+test('each person can be emailed or called directly, with the email source kept', () => {
+  const lead = { ...leads[2], name: 'Valley General' };
+  const link = mailtoLink({ name: 'Ana Cruz, LCSW', email: 'ana.cruz@vg.org' }, lead);
+  assert.ok(link.startsWith('mailto:ana.cruz@vg.org?subject='));
+  assert.ok(decodeURIComponent(link).includes('Hi Ana,'));
+  assert.ok(decodeURIComponent(mailtoLink({ name: '', email: 'info@vg.org' }, lead)).includes('Hello,'));
+  assert.equal(telLink('(562) 657-8590'), 'tel:+15626578590');
+  assert.equal(telLink('+1-562-657-9000 ext 12'), 'tel:+15626579000');
+  assert.equal(telLink('555'), '');
+  assert.equal(sourceLabel('https://www.vg.org/staff/case-management'), 'vg.org');
+
+  const now = new Date('2026-12-24T10:00:00Z');
+  const withSource = savePeople({ ...contacts[2], people: [] }, [
+    { name: 'Ana Cruz', title: '', email: 'ana.cruz@vg.org', emailSource: 'https://vg.org/staff', phone: '', source: 'Facility website' },
+  ], now);
+  assert.equal(withSource.people![0].emailSource, 'https://vg.org/staff');
+
+  // A hand-typed main case manager still appears as an individual
+  const typed = { ...contacts[0], people: [] };
+  assert.equal(contactPeople(typed)[0].name, contacts[0].caseManagerName);
+
+  // The same NPI person at two facilities is flagged
+  const p = { name: 'Ben Lee', title: '', email: '', phone: '', source: 'NPI Registry' as const, npi: '42' };
+  const a = savePeople({ ...contacts[1], caseManagerName: '', people: [] }, [p], now);
+  const b = savePeople({ ...contacts[2], caseManagerName: '', people: [] }, [p], now);
+  assert.deepEqual(facilitiesByPerson([a, b]).get('npi:42'), [contacts[1].leadId, contacts[2].leadId]);
 });

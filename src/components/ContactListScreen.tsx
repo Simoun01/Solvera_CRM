@@ -36,6 +36,7 @@ import { buildSearchDocument, groupCallsByLead, matchesSearch } from '../utils/s
 import {
   applyLookupToContact,
   bestEmail,
+  bestEmailEntry,
   lookupWebsite,
   type WebsiteLookupResult,
 } from '../utils/websiteLookup';
@@ -54,11 +55,17 @@ import {
   type HunterResult,
   type HunterStatus,
   bestHunterEmail,
-  hunterFacilityEmail,
+  hunterFacilityEmailEntry,
 } from '../utils/hunter';
 import {
+  contactPeople,
+  facilitiesByPerson,
   facilitySearchLinks,
   isMainConfirmed,
+  mailtoLink,
+  personLookupKey,
+  sourceLabel,
+  telLink,
   isMainPerson,
   PERSON_SOURCES,
   personSearchLinks,
@@ -282,9 +289,11 @@ export function ContactListScreen({
   const runLookup = async (lead: Lead) => {
     const result = await lookupWebsite(lead.website ?? '');
     onPatchContact(lead.id, (c) => applyLookupToContact(c, lead, result));
-    const facilityEmail = bestEmail(result);
+    const facilityEmail = bestEmailEntry(result);
     if (facilityEmail) {
-      onPatchLead(lead.id, (l) => (l.email?.trim() ? l : { ...l, email: facilityEmail }));
+      onPatchLead(lead.id, (l) =>
+        l.email?.trim() ? l : { ...l, email: facilityEmail.email, emailSource: facilityEmail.source },
+      );
     }
     return result;
   };
@@ -366,9 +375,13 @@ export function ContactListScreen({
   const runHunterFor = async (lead: Lead, contact: Contact) => {
     const result = await runHunter(lead, contact);
     onPatchContact(lead.id, (c) => applyHunterToContact(c, result));
-    const facilityEmail = hunterFacilityEmail(result);
+    const facilityEmail = hunterFacilityEmailEntry(result);
     if (facilityEmail) {
-      onPatchLead(lead.id, (l) => (l.email?.trim() ? l : { ...l, email: facilityEmail }));
+      onPatchLead(lead.id, (l) =>
+        l.email?.trim()
+          ? l
+          : { ...l, email: facilityEmail.email, emailSource: facilityEmail.source || undefined },
+      );
     }
     return result;
   };
@@ -407,7 +420,9 @@ export function ContactListScreen({
       const result = await runHunter(lead, { ...contact, caseManagerName: person.name });
       const best = bestHunterEmail(result);
       if (best) {
-        onPatchContact(lead.id, (c) => updatePerson(c, person.id, { email: best.email }));
+        onPatchContact(lead.id, (c) =>
+          updatePerson(c, person.id, { email: best.email, emailSource: best.source || undefined }),
+        );
       }
       setPersonHunter((s) => ({
         ...s,
@@ -451,6 +466,39 @@ export function ContactListScreen({
       }));
     }
   };
+
+  // Every case manager on their own line, for reaching people one by one
+  const [view, setView] = useState<'facilities' | 'people'>('facilities');
+  const personRows = useMemo(() => {
+    const byPerson = facilitiesByPerson(contacts);
+    const leadNames = new Map(leads.map((l) => [l.id, l.name]));
+    const q = search.trim();
+    return rows.flatMap(({ lead, contact }) =>
+      contactPeople(contact)
+        .filter((person) => {
+          if (filters.caseManager === 'confirmed' && !person.confirmed) return false;
+          if (filters.email === 'has' && !person.email) return false;
+          if (filters.email === 'missing' && person.email) return false;
+          if (!q) return true;
+          const doc = {
+            text: [person.name, person.title, person.email, person.phone, person.source, lead.name, lead.address]
+              .join('\n')
+              .toLowerCase(),
+            phones: [person.phone.replace(/\D/g, '')],
+          };
+          // A search for the facility shows all its people; otherwise match the person
+          return matchesSearch(doc, q);
+        })
+        .map((person) => ({
+          person,
+          lead,
+          contact,
+          alsoAt: (byPerson.get(personLookupKey(person)) ?? [])
+            .filter((id) => id !== lead.id)
+            .map((id) => leadNames.get(id) ?? id),
+        })),
+    );
+  }, [rows, contacts, leads, search, filters.caseManager, filters.email]);
 
   // New and updated contacts among those shown: what has not reached the client yet
   const unsentRows = rows.filter((r) => sentState(r.lead, r.contact) !== 'sent');
@@ -1192,8 +1240,43 @@ export function ContactListScreen({
         ) : null}
       </div>
 
+      <div role="group" aria-label="List view" className="inline-flex rounded-lg border border-[#E8DED0] bg-[#FFFFFF] p-1 gap-1">
+        {(
+          [
+            ['facilities', `Facilities (${rows.length})`],
+            ['people', `Individual case managers (${personRows.length})`],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={view === key}
+            onClick={() => setView(key)}
+            className={`px-3.5 py-1.5 text-sm rounded-md ${
+              view === key ? 'bg-[#0C2E3E] text-[#FFFFFF] font-semibold' : 'text-[#0C2E3E] hover:bg-[#F4EEE4]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view === 'people' ? (
+        <IndividualsList
+          items={personRows}
+          onOpenFacility={(leadId) => {
+            setView('facilities');
+            onSetExpandedLeadId(leadId);
+          }}
+          onCall={onCallFacility}
+          onToggleConfirmed={(leadId, personId, confirmed) =>
+            onPatchContact(leadId, (c) => updatePerson(c, personId, { confirmed }))
+          }
+        />
+      ) : null}
+
       {/* Contacts Table */}
-      <div className="bg-[#FFFFFF] border border-[#E8DED0] rounded-xl overflow-hidden">
+      <div className={`bg-[#FFFFFF] border border-[#E8DED0] rounded-xl overflow-hidden ${view === 'people' ? 'hidden' : ''}`}>
         {rows.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <p className="text-base font-medium text-[#0C2E3E]">
@@ -1501,6 +1584,7 @@ export function ContactListScreen({
                                   hunterMessages={personHunter}
                                   onChange={(update) => onPatchContact(lead.id, update)}
                                   onFindEmail={(person) => void handlePersonHunter(lead, contact, person)}
+                                  onCall={() => onCallFacility(lead.id)}
                                 />
                               </div>
 
@@ -1515,10 +1599,33 @@ export function ContactListScreen({
                                   id={`fac-email-${lead.id}`}
                                   type="email"
                                   value={lead.email ?? ''}
-                                  onChange={(e) => onUpdateLead({ ...lead, email: e.target.value })}
+                                  onChange={(e) =>
+                                    onUpdateLead({ ...lead, email: e.target.value, emailSource: undefined })
+                                  }
                                   placeholder="info@facility.org"
                                   className="w-full px-3 py-2 text-sm bg-[#FFFFFF] border border-[#E8DED0] rounded-lg focus:outline-none focus:border-[#0C2E3E]"
                                 />
+                                {lead.email?.trim() ? (
+                                  <div className="mt-1 flex flex-wrap gap-x-3 text-xs">
+                                    <a
+                                      href={mailtoLink({ name: '', email: lead.email }, lead)}
+                                      className="font-semibold text-[#B47D12] hover:underline"
+                                    >
+                                      Email facility
+                                    </a>
+                                    {lead.emailSource ? (
+                                      <a
+                                        href={lead.emailSource}
+                                        target="_blank"
+                                        rel="noreferrer noopener"
+                                        className="inline-flex items-center gap-0.5 text-[#5F6F76] hover:text-[#B47D12] hover:underline"
+                                      >
+                                        Email found at {sourceLabel(lead.emailSource)}
+                                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                                      </a>
+                                    ) : null}
+                                  </div>
+                                ) : null}
                               </div>
 
                               <div className="md:col-span-2">
@@ -1557,7 +1664,7 @@ export function ContactListScreen({
                                 </div>
                                 <LookupResults
                                   state={rowLookup[lead.id]}
-                                  onUseEmail={(email) => onUpdateLead({ ...lead, email })}
+                                  onUseEmail={(email, source) => onUpdateLead({ ...lead, email, emailSource: source })}
                                   onUsePhone={(phone) =>
                                     onUpdateContact({ ...contact, directPhone: phone, updatedAt: new Date().toISOString() })
                                   }
@@ -1611,18 +1718,20 @@ export function ContactListScreen({
                                   state={rowHunter[lead.id]}
                                   onUse={(found) => {
                                     if (found.type === 'generic') {
-                                      onUpdateLead({ ...lead, email: found.email });
+                                      onUpdateLead({ ...lead, email: found.email, emailSource: found.source || undefined });
                                     } else if (found.name && rowHunter[lead.id]?.result?.kind === 'domain') {
                                       onPatchContact(lead.id, (c) =>
                                         savePeople(c, [
-                                          { name: found.name, title: found.position, email: found.email, phone: '', source: 'Hunter.io' },
+                                          { name: found.name, title: found.position, email: found.email, emailSource: found.source || undefined, phone: '', source: 'Hunter.io' },
                                         ]),
                                       );
                                     } else {
                                       onPatchContact(lead.id, (c) => {
                                         const main = c.people?.find((p) => isMainPerson(c, p));
                                         const next = { ...c, email: found.email, updatedAt: new Date().toISOString() };
-                                        return main ? updatePerson(next, main.id, { email: found.email }) : next;
+                                        return main
+                                          ? updatePerson(next, main.id, { email: found.email, emailSource: found.source || undefined })
+                                          : next;
                                       });
                                     }
                                   }}
@@ -1725,7 +1834,7 @@ function LookupResults({
   onUsePhone,
 }: {
   state?: { loading: boolean; result?: WebsiteLookupResult; error?: string };
-  onUseEmail: (email: string) => void;
+  onUseEmail: (email: string, source: string) => void;
   onUsePhone: (phone: string) => void;
 }) {
   if (!state || state.loading) return null;
@@ -1775,7 +1884,7 @@ function LookupResults({
             {found.score < 50 ? (
               <span className="text-[#5F6F76]">(different organization domain)</span>
             ) : null}
-            <button type="button" onClick={() => onUseEmail(found.email)} className="text-[#B47D12] font-semibold hover:underline">
+            <button type="button" onClick={() => onUseEmail(found.email, found.source)} className="text-[#B47D12] font-semibold hover:underline">
               Use as facility email
             </button>
             <a href={found.source} target="_blank" rel="noreferrer noopener" className="text-[#5F6F76] hover:underline">
@@ -1889,6 +1998,7 @@ type PersonDraft = {
   name: string;
   title: string;
   email: string;
+  emailSource: string;
   phone: string;
   profileUrl: string;
   source: PersonSource;
@@ -1899,6 +2009,7 @@ const EMPTY_PERSON: PersonDraft = {
   name: '',
   title: 'Case Manager',
   email: '',
+  emailSource: '',
   phone: '',
   profileUrl: '',
   source: 'LinkedIn',
@@ -1928,6 +2039,7 @@ function PersonForm({
     ['name', 'Name', 'text', 'Full name, credentials'],
     ['title', 'Title', 'text', 'e.g. RN Case Manager'],
     ['email', 'Email', 'email', 'name@facility.org'],
+    ['emailSource', 'Page where the email is listed', 'url', 'https://facility.org/staff'],
     ['phone', 'Phone', 'tel', '(562) 555-0100'],
     ['profileUrl', 'LinkedIn or profile link', 'url', 'https://www.linkedin.com/in/...'],
   ];
@@ -1940,7 +2052,7 @@ function PersonForm({
       className="p-3 bg-[#FFFFFF] border border-[#E8DED0] rounded-lg grid grid-cols-1 sm:grid-cols-3 gap-2.5"
     >
       {fields.map(([key, label, type, placeholder]) => (
-        <div key={key} className={key === 'profileUrl' ? 'sm:col-span-2' : ''}>
+        <div key={key} className={key === 'profileUrl' || key === 'emailSource' ? 'sm:col-span-2' : ''}>
           <label htmlFor={`${idPrefix}-${key}`} className="block text-xs font-medium text-[#0C2E3E] mb-1">
             {label}
             {key === 'name' ? <span aria-hidden="true"> *</span> : null}
@@ -2001,6 +2113,7 @@ function SavedPeoplePanel({
   hunterMessages,
   onChange,
   onFindEmail,
+  onCall,
 }: {
   lead: Lead;
   contact: Contact;
@@ -2008,6 +2121,7 @@ function SavedPeoplePanel({
   hunterMessages: Record<string, string>;
   onChange: (update: (contact: Contact) => Contact) => void;
   onFindEmail: (person: SavedPerson) => void;
+  onCall: () => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -2025,6 +2139,7 @@ function SavedPeoplePanel({
           name: draft.name.trim(),
           title: draft.title.trim(),
           email: draft.email.trim(),
+          emailSource: draft.emailSource.trim() || undefined,
           phone: draft.phone.trim(),
           source: draft.source,
           profileUrl: draft.profileUrl.trim() || undefined,
@@ -2112,6 +2227,7 @@ function SavedPeoplePanel({
                     name: person.name,
                     title: person.title,
                     email: person.email,
+                    emailSource: person.emailSource ?? '',
                     phone: person.phone,
                     profileUrl: person.profileUrl ?? '',
                     source: person.source,
@@ -2124,6 +2240,7 @@ function SavedPeoplePanel({
                         name: draft.name.trim(),
                         title: draft.title.trim(),
                         email: draft.email.trim(),
+                        emailSource: draft.emailSource.trim() || undefined,
                         phone: draft.phone.trim(),
                         profileUrl: draft.profileUrl.trim() || undefined,
                         source: draft.source,
@@ -2165,15 +2282,9 @@ function SavedPeoplePanel({
                   {person.lastUpdated ? ` (record updated ${person.lastUpdated})` : ''}
                 </span>
               </div>
+              <PersonContactActions person={person} lead={lead} onCall={onCall} />
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#26363D]">
-                {person.email ? (
-                  <a href={`mailto:${person.email}`} className="hover:text-[#B47D12] hover:underline">
-                    {person.email}
-                  </a>
-                ) : (
-                  <span className="italic text-[#5F6F76]">No email</span>
-                )}
-                {person.phone ? <span className="font-mono tabular-nums">{person.phone}</span> : null}
+                <span className="text-[#5F6F76]">Look up:</span>
                 {personSearchLinks(person, lead).map((link) => (
                   <a
                     key={link.label}
@@ -2279,5 +2390,169 @@ function SentBadge({ lead, contact }: { lead: Lead; contact: Contact }) {
   }
   return (
     <div className="mt-1 text-[11px] text-[#5F6F76]">Sent {contact.sent?.batch}</div>
+  );
+}
+
+/** Email, call and source buttons for reaching one person directly. */
+function PersonContactActions({
+  person,
+  lead,
+  onCall,
+}: {
+  person: SavedPerson;
+  lead: Lead;
+  onCall: () => void;
+}) {
+  const tel = person.phone ? telLink(person.phone) : '';
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[#26363D]">
+      {person.email ? (
+        <>
+          <a
+            href={mailtoLink(person, lead)}
+            aria-label={`Email ${person.name}`}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#0C2E3E] text-[#FFFFFF] font-semibold hover:bg-[#123E52]"
+          >
+            <Mail className="w-3 h-3" aria-hidden="true" />
+            Email
+          </a>
+          <span className="select-all">{person.email}</span>
+          {person.emailSource ? (
+            <a
+              href={person.emailSource}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-0.5 text-[#5F6F76] hover:text-[#B47D12] hover:underline"
+            >
+              Email found at {sourceLabel(person.emailSource)}
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
+            </a>
+          ) : (
+            <span className="text-[#5F6F76]">
+              {person.source === 'Hunter.io' ? '(Hunter.io match, no public page)' : '(source not recorded)'}
+            </span>
+          )}
+        </>
+      ) : (
+        <span className="italic text-[#5F6F76]">No email yet</span>
+      )}
+      {person.phone ? (
+        <>
+          {tel ? (
+            <a
+              href={tel}
+              aria-label={`Call ${person.name}`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#0C2E3E] text-[#0C2E3E] font-semibold hover:bg-[#F4EEE4]"
+            >
+              <PhoneCall className="w-3 h-3" aria-hidden="true" />
+              Call
+            </a>
+          ) : null}
+          <span className="font-mono tabular-nums">{person.phone}</span>
+        </>
+      ) : null}
+      <button
+        type="button"
+        onClick={onCall}
+        className="inline-flex items-center gap-1 text-[#B47D12] font-semibold hover:underline"
+      >
+        Call &amp; Record
+      </button>
+    </div>
+  );
+}
+
+function IndividualsList({
+  items,
+  onOpenFacility,
+  onCall,
+  onToggleConfirmed,
+}: {
+  items: Array<{ person: SavedPerson; lead: Lead; contact: Contact; alsoAt: string[] }>;
+  onOpenFacility: (leadId: string) => void;
+  onCall: (leadId: string) => void;
+  onToggleConfirmed: (leadId: string, personId: string, confirmed: boolean) => void;
+}) {
+  if (items.length === 0) {
+    return (
+      <div className="bg-[#FFFFFF] border border-[#E8DED0] rounded-xl p-10 text-center space-y-2">
+        <p className="text-base font-medium text-[#0C2E3E]">No case managers in this view</p>
+        <p className="text-sm text-[#5F6F76]">
+          Run Find case managers, or open a facility and add people you find on LinkedIn.
+        </p>
+      </div>
+    );
+  }
+  const withEmail = items.filter((i) => i.person.email).length;
+  return (
+    <div className="bg-[#FFFFFF] border border-[#E8DED0] rounded-xl overflow-hidden">
+      <p className="px-4 py-2.5 text-xs text-[#5F6F76] border-b border-[#E8DED0] bg-[#F4EEE4]/60">
+        {items.length} people · {withEmail} with an email · {items.filter((i) => i.person.confirmed).length} confirmed.
+        Email or call each person directly; confirm them once you reach them.
+      </p>
+      <ul className="divide-y divide-[#E8DED0]">
+        {items.map(({ person, lead, contact, alsoAt }) => (
+          <li key={`${lead.id}-${person.id}`} className="p-4 text-xs space-y-1.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-sm font-semibold text-[#0C2E3E]">{person.name}</span>
+              {person.confirmed ? (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2D6A4F]/10 text-[#2D6A4F] font-semibold">
+                  <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                  Confirmed
+                </span>
+              ) : (
+                <span className="text-[#8A6212]">Not confirmed yet</span>
+              )}
+              <span className="text-[#5F6F76]">
+                {person.title ? `${person.title} · ` : ''}from {person.source}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 text-[#26363D]">
+              <span>at</span>
+              <button
+                type="button"
+                onClick={() => onOpenFacility(lead.id)}
+                className="font-medium text-[#0C2E3E] hover:text-[#B47D12] hover:underline"
+              >
+                {lead.name}
+              </button>
+              <span className="text-[#5F6F76]">· {lead.distanceMiles.toFixed(1)} mi</span>
+              {alsoAt.length ? (
+                <span className="text-[#8A6212]">· also listed at {alsoAt.join(', ')}</span>
+              ) : null}
+            </div>
+            <PersonContactActions person={person} lead={lead} onCall={() => onCall(lead.id)} />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {person.id.startsWith('main-') ? (
+                <span className="text-[#5F6F76]">Typed in as the main case manager</span>
+              ) : (
+                <label className="inline-flex items-center gap-1.5 text-[#26363D]">
+                  <input
+                    type="checkbox"
+                    checked={person.confirmed}
+                    onChange={(e) => onToggleConfirmed(contact.leadId, person.id, e.target.checked)}
+                    className="accent-[#2D6A4F]"
+                  />
+                  Confirmed
+                </label>
+              )}
+              {personSearchLinks(person, lead).map((link) => (
+                <a
+                  key={link.label}
+                  href={link.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  aria-label={`${link.label} for ${person.name}`}
+                  className="inline-flex items-center gap-0.5 text-[#5F6F76] hover:text-[#B47D12] hover:underline"
+                >
+                  {link.label}
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
