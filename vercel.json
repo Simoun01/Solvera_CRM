@@ -12,6 +12,9 @@
     },
     "api/leads/people.js": {
       "maxDuration": 60
+    },
+    "api/leads/hunter.js": {
+      "maxDuration": 30
     }
   }
 }

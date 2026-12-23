@@ -7,6 +7,8 @@ import { addLeadsToContactsState, removeSampleRecords } from './storage';
 import { applyLookupToContact } from './websiteLookup';
 import { applyPeopleToContact } from './npiPeople';
 import { parseAddress, streetKey } from '../../server-lib/npiPeople.js';
+import { domainFromWebsite, splitPersonName } from '../../server-lib/hunter.js';
+import { applyHunterToContact } from './hunter';
 
 const lead = (id: string, name: string, category: Lead['category'], address: string, phone: string): Lead => ({
   id, name, category, address, phone, lat: 33.9, lng: -118.1, distanceMiles: 1,
@@ -188,4 +190,31 @@ test('facility addresses match NPI addresses despite abbreviations', () => {
   assert.equal(streetKey('Imperial Hwy'), '');
   assert.deepEqual(parseAddress('9333 East Imperial Highway, Downey 90242'), { street: '9333 East Imperial Highway', zip: '90242', city: 'Downey' });
   assert.deepEqual(parseAddress('3700 E South St, Lakewood, CA 90712'), { street: '3700 E South St', zip: '90712', city: 'Lakewood' });
+});
+
+test('Hunter results fill only confident emails and replace earlier notes', () => {
+  const now = new Date('2026-12-24T10:00:00Z');
+  const email = (address: string, confidence: number, status = 'valid') => ({
+    email: address, name: '', position: '', type: 'personal', confidence, status, source: '',
+  });
+  const result = { kind: 'person' as const, domain: 'kp.org', person: 'Breanna Rodriguez, LCSW', emails: [email('breanna.rodriguez@kp.org', 91)] };
+  const filled = applyHunterToContact(contacts[2], result, now);
+  assert.equal(filled.email, 'breanna.rodriguez@kp.org');
+  assert.equal(filled.hunterLookupAt, now.toISOString());
+  assert.match(filled.notes, /Email search for Breanna Rodriguez, LCSW at kp.org:\n- breanna.rodriguez@kp.org · 91% confidence · valid/);
+
+  const guess = applyHunterToContact(contacts[2], { ...result, emails: [email('b.rodriguez@kp.org', 40)] }, now);
+  assert.equal(guess.email, ''); // low confidence is only noted
+  const again = applyHunterToContact(guess, result, now);
+  assert.equal(again.notes.match(/\[Hunter\.io/g)?.length, 1);
+  assert.equal(applyHunterToContact(contacts[0], result, now).email, contacts[0].email); // keeps existing email
+
+  assert.equal(domainFromWebsite('https://www.KaiserPermanente.org/x'), 'kaiserpermanente.org');
+  assert.equal(domainFromWebsite('stfrancismedicalcenter.com'), 'stfrancismedicalcenter.com');
+  assert.equal(domainFromWebsite('https://thrive.kaiserpermanente.org/care-near-you/downey'), 'kaiserpermanente.org');
+  assert.equal(domainFromWebsite('https://www.dsh.ca.gov/Metropolitan/'), 'dsh.ca.gov');
+  assert.equal(domainFromWebsite('not a url'), '');
+  assert.deepEqual(splitPersonName('Breanna Rodriguez, LCSW'), { first: 'Breanna', last: 'Rodriguez' });
+  assert.deepEqual(splitPersonName('Charmaine Dorsey MSW'), { first: 'Charmaine', last: 'Dorsey' });
+  assert.equal(splitPersonName('Madonna'), null);
 });

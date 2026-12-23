@@ -1,10 +1,12 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
   Download,
   Globe,
+  RefreshCw,
   Mail,
+  Sparkles,
   Square,
   UserSearch,
   SlidersHorizontal,
@@ -37,6 +39,14 @@ import {
   personLabel,
   type PeopleLookupResult,
 } from '../utils/npiPeople';
+import {
+  applyHunterToContact,
+  getHunterStatus,
+  MIN_CONFIDENCE,
+  runHunter,
+  type HunterResult,
+  type HunterStatus,
+} from '../utils/hunter';
 
 interface ContactListScreenProps {
   leads: Lead[];
@@ -154,15 +164,30 @@ export function ContactListScreen({
   const [showAddForm, setShowAddForm] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
   const [bulkLookup, setBulkLookup] = useState<{
-    kind: 'website' | 'people';
+    kind: 'website' | 'people' | 'hunter';
     running: boolean;
     done: number;
     total: number;
     emails: number;
     lines: number;
     people: number;
+    hunter: number;
     failed: number;
   } | null>(null);
+  const [hunter, setHunter] = useState<HunterStatus>({ configured: false, creditsLeft: null });
+  const [rowHunter, setRowHunter] = useState<
+    Record<string, { loading: boolean; result?: HunterResult; error?: string }>
+  >({});
+  useEffect(() => {
+    void getHunterStatus().then(setHunter);
+  }, []);
+  const [hunterRefreshing, setHunterRefreshing] = useState(false);
+  const refreshHunterCredits = () => void getHunterStatus().then(setHunter);
+  const handleRefreshHunter = async () => {
+    setHunterRefreshing(true);
+    setHunter(await getHunterStatus());
+    setHunterRefreshing(false);
+  };
   const [rowPeople, setRowPeople] = useState<
     Record<string, { loading: boolean; result?: PeopleLookupResult; error?: string }>
   >({});
@@ -206,7 +231,12 @@ export function ContactListScreen({
     return sortRows(filtered, filters.sort);
   }, [leads, contacts, calls, search, statusFilter, filters]);
 
-  const lookupTargets = rows.filter((r) => r.lead.website && !r.contact.webLookupAt);
+  // New contacts are checked first; once every shown contact has been checked,
+  // the same button re-checks them all (results only fill empty fields).
+  const websiteRows = rows.filter((r) => r.lead.website?.trim());
+  const uncheckedWebsiteRows = websiteRows.filter((r) => !r.contact.webLookupAt);
+  const isWebsiteRecheck = uncheckedWebsiteRows.length === 0 && websiteRows.length > 0;
+  const lookupTargets = isWebsiteRecheck ? websiteRows : uncheckedWebsiteRows;
 
   const runLookup = async (lead: Lead) => {
     const result = await lookupWebsite(lead.website ?? '');
@@ -214,9 +244,10 @@ export function ContactListScreen({
     return result;
   };
 
-  const peopleTargets = rows.filter(
-    (r) => /^\s*\d+\s+\S+/.test(r.lead.address) && !r.contact.peopleLookupAt,
-  );
+  const addressRows = rows.filter((r) => /^\s*\d+\s+\S+/.test(r.lead.address));
+  const uncheckedAddressRows = addressRows.filter((r) => !r.contact.peopleLookupAt);
+  const isPeopleRecheck = uncheckedAddressRows.length === 0 && addressRows.length > 0;
+  const peopleTargets = isPeopleRecheck ? addressRows : uncheckedAddressRows;
 
   const runPeople = async (lead: Lead) => {
     const result = await findPeople(lead.address);
@@ -225,7 +256,7 @@ export function ContactListScreen({
   };
 
   const runBulk = async (
-    kind: 'website' | 'people',
+    kind: 'website' | 'people' | 'hunter',
     targets: Row[],
     task: (row: Row, progress: NonNullable<typeof bulkLookup>) => Promise<void>,
     parallel: number,
@@ -234,7 +265,7 @@ export function ContactListScreen({
     if (queue.length === 0) return;
     stopLookupRef.current = false;
     const progress = {
-      kind, running: true, done: 0, total: queue.length, emails: 0, lines: 0, people: 0, failed: 0,
+      kind, running: true, done: 0, total: queue.length, emails: 0, lines: 0, people: 0, hunter: 0, failed: 0,
     };
     setBulkLookup({ ...progress });
     const worker = async () => {
@@ -243,7 +274,10 @@ export function ContactListScreen({
           await task(item, progress);
         } catch (err) {
           progress.failed += 1;
-          if (err instanceof Error && /sign in/i.test(err.message)) stopLookupRef.current = true;
+          // Stop on sign-out or when a paid service runs out
+          if (err instanceof Error && /sign in|limit reached|not valid|not set up/i.test(err.message)) {
+            stopLookupRef.current = true;
+          }
         }
         progress.done += 1;
         setBulkLookup({ ...progress });
@@ -269,6 +303,48 @@ export function ContactListScreen({
       if (result.error && result.people.length === 0) progress.failed += 1;
       if (result.people.length > 0) progress.people += 1;
     }, 2);
+
+  // Hunter only for contacts still missing an email: each lookup costs a credit.
+  // New ones first; once all were asked, the button re-checks those still missing one.
+  const hunterRows = rows.filter(
+    (r) => r.lead.website?.trim() && !(r.contact.email || r.lead.email),
+  );
+  const uncheckedHunterRows = hunterRows.filter((r) => !r.contact.hunterLookupAt);
+  const isHunterRecheck = uncheckedHunterRows.length === 0 && hunterRows.length > 0;
+  const hunterTargets = isHunterRecheck ? hunterRows : uncheckedHunterRows;
+
+  const runHunterFor = async (lead: Lead, contact: Contact) => {
+    const result = await runHunter(lead, contact);
+    onPatchContact(lead.id, (c) => applyHunterToContact(c, result));
+    return result;
+  };
+
+  const handleBulkHunter = async () => {
+    const credits = hunter.creditsLeft !== null ? ` You have ${hunter.creditsLeft} left.` : '';
+    const ok = window.confirm(
+      `${isHunterRecheck ? 'Ask Hunter.io again' : 'Find more emails with Hunter.io'} for ${hunterTargets.length} contact${hunterTargets.length === 1 ? '' : 's'}? This uses up to ${hunterTargets.length} Hunter credit${hunterTargets.length === 1 ? '' : 's'}.${credits}`,
+    );
+    if (!ok) return;
+    await runBulk('hunter', hunterTargets, async (row, progress) => {
+      const result = await runHunterFor(row.lead, row.contact);
+      if (result.emails.some((e) => e.confidence >= MIN_CONFIDENCE)) progress.hunter += 1;
+    }, 2);
+    refreshHunterCredits();
+  };
+
+  const handleRowHunter = async (lead: Lead, contact: Contact) => {
+    setRowHunter((s) => ({ ...s, [lead.id]: { loading: true } }));
+    try {
+      const result = await runHunterFor(lead, contact);
+      setRowHunter((s) => ({ ...s, [lead.id]: { loading: false, result } }));
+    } catch (err) {
+      setRowHunter((s) => ({
+        ...s,
+        [lead.id]: { loading: false, error: err instanceof Error ? err.message : 'Lookup failed.' },
+      }));
+    }
+    refreshHunterCredits();
+  };
 
   const handleRowPeople = async (lead: Lead) => {
     setRowPeople((s) => ({ ...s, [lead.id]: { loading: true } }));
@@ -356,7 +432,7 @@ export function ContactListScreen({
     <section aria-labelledby="crm-heading" className="space-y-5">
       {/* Toolbar */}
       <div className="bg-[#FFFFFF] border border-[#E8DED0] rounded-xl p-5 space-y-4">
-        <div className="flex flex-col 2xl:flex-row 2xl:items-center 2xl:justify-between gap-4">
+        <div className="flex flex-col gap-4">
           <div>
             <h1 id="crm-heading" className="text-2xl font-semibold text-[#0C2E3E]">
               Contact List &amp; Case Managers
@@ -386,21 +462,59 @@ export function ContactListScreen({
                 type="button"
                 onClick={() => void handleBulkPeople()}
                 disabled={peopleTargets.length === 0}
-                title="Searches the federal NPI Registry for social workers and case managers registered at each shown facility's street address. Facilities already searched are skipped."
+                title="Searches the federal NPI Registry for social workers and case managers registered at each shown facility's street address. New facilities first; when all are done, it re-checks them. Only empty names are filled in."
                 className="solvera-secondary-btn inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <UserSearch className="w-4 h-4" aria-hidden="true" />
-                <span>Find case managers ({peopleTargets.length})</span>
+                <span>
+                  {isPeopleRecheck ? 'Re-check case managers' : 'Find case managers'} (
+                  {peopleTargets.length})
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleBulkLookup()}
                 disabled={lookupTargets.length === 0}
-                title="Checks each shown facility's own website for published emails and case management or social services phone lines. Facilities already checked are skipped."
+                title="Checks each shown facility's own website for published emails and case management or social services phone lines. New facilities first; when all are done, it re-checks them. Only empty fields are filled in. Facilities without a website are skipped."
                 className="solvera-secondary-btn inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Mail className="w-4 h-4" aria-hidden="true" />
-                <span>Find emails ({lookupTargets.length})</span>
+                <span>
+                  {isWebsiteRecheck ? 'Re-check emails' : 'Find emails'} ({lookupTargets.length})
+                </span>
+              </button>
+              {hunter.configured ? (
+                <button
+                  type="button"
+                  onClick={() => void handleBulkHunter()}
+                  disabled={hunterTargets.length === 0}
+                  title="Asks Hunter.io for shown contacts that still have no email: the case manager's own address when a name is set, otherwise the facility's known addresses. One Hunter credit per contact. New contacts first; when all were asked, it asks again for those still missing an email."
+                  className="solvera-secondary-btn inline-flex items-center gap-2 px-3.5 py-2 text-sm rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {isHunterRecheck ? 'Re-check more emails' : 'Find more emails'} (
+                    {hunterTargets.length})
+                    {hunter.creditsLeft !== null ? ` · ${hunter.creditsLeft} credits` : ''}
+                  </span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void handleRefreshHunter()}
+                disabled={hunterRefreshing}
+                aria-label="Refresh Hunter.io connection and credits"
+                title={
+                  hunter.configured
+                    ? 'Refresh Hunter.io credits'
+                    : 'Hunter.io is not connected. Add HUNTER_API_KEY in Vercel, redeploy, then click to check again.'
+                }
+                className="solvera-secondary-btn inline-flex items-center justify-center w-9 h-9 rounded-lg shrink-0 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${hunterRefreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
               </>
             )}
@@ -434,7 +548,9 @@ export function ContactListScreen({
         >
           {bulkLookup?.kind === 'website'
             ? `${bulkLookup.running ? 'Checking websites' : 'Website check finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · ${bulkLookup.emails} email${bulkLookup.emails === 1 ? '' : 's'} added · ${bulkLookup.lines} case management line${bulkLookup.lines === 1 ? '' : 's'} added${bulkLookup.failed ? ` · ${bulkLookup.failed} website${bulkLookup.failed === 1 ? '' : 's'} could not be opened` : ''}. Details are in each contact's notes.`
-            : bulkLookup?.kind === 'people'
+            : bulkLookup?.kind === 'hunter'
+              ? `${bulkLookup.running ? 'Asking Hunter.io' : 'Hunter.io search finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · confident emails for ${bulkLookup.hunter}${bulkLookup.failed ? ` · ${bulkLookup.failed} failed` : ''}. Emails were filled in only where none was set (${MIN_CONFIDENCE}%+ confidence); all results are in the notes.`
+              : bulkLookup?.kind === 'people'
               ? `${bulkLookup.running ? 'Searching the NPI Registry' : 'NPI Registry search finished'}: ${bulkLookup.done} of ${bulkLookup.total} done · people found at ${bulkLookup.people} facilit${bulkLookup.people === 1 ? 'y' : 'ies'}${bulkLookup.failed ? ` · ${bulkLookup.failed} failed` : ''}. Names were filled in only where none was set; everyone found is listed in the notes.`
               : ''}
         </p>
@@ -1061,6 +1177,36 @@ export function ContactListScreen({
                                     Matches people registered at the facility address above.
                                   </span>
                                 </div>
+                                {hunter.configured ? (
+                                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRowHunter(lead, contact)}
+                                      disabled={!lead.website?.trim() || rowHunter[lead.id]?.loading}
+                                      className="solvera-secondary-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>
+                                        {rowHunter[lead.id]?.loading
+                                          ? 'Asking Hunter.io...'
+                                          : contact.caseManagerName.trim()
+                                            ? `Find ${contact.caseManagerName.split(',')[0]}'s email (Hunter.io)`
+                                            : 'Find facility emails (Hunter.io)'}
+                                      </span>
+                                    </button>
+                                    <span className="text-xs text-[#5F6F76]">
+                                      {lead.website?.trim()
+                                        ? `Uses 1 Hunter credit${hunter.creditsLeft !== null ? ` · ${hunter.creditsLeft} left` : ''}.`
+                                        : 'Needs the facility website.'}
+                                    </span>
+                                  </div>
+                                ) : null}
+                                <HunterResults
+                                  state={rowHunter[lead.id]}
+                                  onUse={(email) =>
+                                    onUpdateContact({ ...contact, email, updatedAt: new Date().toISOString() })
+                                  }
+                                />
                                 <PeopleResults
                                   state={rowPeople[lead.id]}
                                   onUse={(person) =>
@@ -1255,6 +1401,50 @@ function PeopleResults({
             <a href={person.source} target="_blank" rel="noreferrer noopener" className="text-[#5F6F76] hover:underline">
               NPI record
             </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function HunterResults({
+  state,
+  onUse,
+}: {
+  state?: { loading: boolean; result?: HunterResult; error?: string };
+  onUse: (email: string) => void;
+}) {
+  if (!state || state.loading) return null;
+  if (state.error) return <p className="mt-2 text-xs text-[#8C3B32]">{state.error}</p>;
+  const result = state.result;
+  if (!result) return null;
+  if (result.emails.length === 0) {
+    return (
+      <p className="mt-2 text-xs text-[#5F6F76]">
+        Hunter.io has no email for {result.kind === 'person' ? `${result.person} at ` : ''}
+        {result.domain}.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-2 p-3 bg-[#FFFFFF] border border-[#E8DED0] rounded-lg space-y-2 text-xs">
+      <p className="text-[#5F6F76]">
+        From Hunter.io for {result.domain}. Emails below {MIN_CONFIDENCE}% confidence are
+        guesses; check them before sending.
+      </p>
+      <ul className="space-y-1.5">
+        {result.emails.map((e) => (
+          <li key={e.email} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-medium text-[#0C2E3E]">{e.email}</span>
+            {e.name ? <span>{e.name}</span> : null}
+            {e.position ? <span className="text-[#5F6F76]">{e.position}</span> : null}
+            <span className={e.confidence >= MIN_CONFIDENCE ? 'text-[#2D6A4F]' : 'text-[#8C3B32]'}>
+              {e.confidence}% confidence{e.status ? ` · ${e.status}` : ''}
+            </span>
+            <button type="button" onClick={() => onUse(e.email)} className="text-[#B47D12] font-semibold hover:underline">
+              Use email
+            </button>
           </li>
         ))}
       </ul>

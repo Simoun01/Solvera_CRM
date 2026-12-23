@@ -25,6 +25,7 @@ View your app in AI Studio: https://ai.studio/apps/85992780-dd43-4034-ad93-33685
 2. Before deploying, add these environment variables in the Vercel project:
    - `GEMINI_API_KEY`: your Gemini API key
    - `APP_PASSWORD`: a long, random password your team uses to sign in
+   - `HUNTER_API_KEY` (optional): turns on **Find more emails** using [Hunter.io](https://hunter.io/api-keys). Each lookup uses one Hunter credit.
 3. Deploy. After changing a variable, redeploy for it to take effect. Changing `APP_PASSWORD` signs everyone out.
 
 Contacts and calls are saved in each person's browser and are not shared between users.

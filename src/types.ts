@@ -48,6 +48,8 @@ export interface Contact {
   webLookupAt?: string;
   /** When the NPI Registry was last searched for people at this address. */
   peopleLookupAt?: string;
+  /** When Hunter.io was last asked for an email. */
+  hunterLookupAt?: string;
 }
 
 export interface CallSummary {
