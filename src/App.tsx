@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CallRecord, Contact, Lead, ScreenId, SolveraLocation } from './types';
 import {
   addLeadToContactsState,
+  addLeadsToContactsState,
   applyCallSummaryToContact,
   blobToBase64Payload,
   blobToPersistableAudioUrl,
@@ -136,6 +137,20 @@ export default function App() {
     const next = addLeadToContactsState(leads, contacts, lead);
     setLeads(next.leads);
     setContacts(next.contacts);
+  };
+
+  const handleAddLeadsToContacts = (newLeads: Lead[]): string[] => {
+    const next = addLeadsToContactsState(leads, contacts, newLeads);
+    setLeads(next.leads);
+    setContacts(next.contacts);
+    return next.addedIds;
+  };
+
+  const handleRemoveContacts = (leadIds: string[]) => {
+    const ids = new Set(leadIds);
+    setContacts((prev) => prev.filter((c) => !ids.has(c.leadId)));
+    setLeads((prev) => prev.filter((l) => !ids.has(l.id)));
+    if (expandedLeadId && ids.has(expandedLeadId)) setExpandedLeadId(null);
   };
 
   const handleOpenContactInCrm = (leadId: string) => {
@@ -291,6 +306,8 @@ export default function App() {
             calls={calls}
             onUpdateLead={handleUpdateLead}
             onAddLeadToContacts={handleAddLeadToContacts}
+            onAddLeadsToContacts={handleAddLeadsToContacts}
+            onRemoveContacts={handleRemoveContacts}
             onOpenContactInCrm={handleOpenContactInCrm}
             onCallLead={handleCallLead}
           />

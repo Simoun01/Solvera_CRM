@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CallRecord, Contact, Lead } from '../types';
 import { buildSearchDocument, groupCallsByLead, matchesSearch } from './search';
-import { buildGhlCsv, GHL_HEADERS, splitAddress, splitName, toE164 } from './ghlExport';
-import { removeSampleRecords } from './storage';
+import { buildGhlCsv, GHL_HEADERS, GHL_UPLOAD_TAG, splitAddress, splitName, toE164 } from './ghlExport';
+import { addLeadsToContactsState, removeSampleRecords } from './storage';
 
 const lead = (id: string, name: string, category: Lead['category'], address: string, phone: string): Lead => ({
   id, name, category, address, phone, lat: 33.9, lng: -118.1, distanceMiles: 1,
@@ -105,4 +105,13 @@ test('CSV quotes values, blocks formulas and skips contacts GHL would reject', (
   assert.ok(result.csv.includes(`"'=HYPERLINK(""x"")"`));
   assert.ok(result.csv.includes('"Said ""hi"",\nthen left\n\nDirect phone as entered: 562-555-0145 x22"'));
   assert.ok(result.csv.includes(',+15625550145,'));
+  assert.ok(result.csv.includes(`"${GHL_UPLOAD_TAG}, solvera lead, snf, referral source"`));
+});
+
+test('adding many leads keeps their order and skips ones already saved', () => {
+  const result = addLeadsToContactsState([leads[1]], [contacts[1]], leads);
+  assert.deepEqual(result.addedIds, ['a', 'c']);
+  assert.deepEqual(result.contacts.map((c) => c.leadId), ['a', 'c', 'b']);
+  assert.deepEqual(result.leads.map((l) => l.id), ['a', 'c', 'b']);
+  assert.equal(result.contacts[2], contacts[1]); // existing contact untouched
 });

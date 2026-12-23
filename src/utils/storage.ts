@@ -193,6 +193,22 @@ export function addLeadToContactsState(
   return { leads: nextLeads, contacts: nextContacts, alreadyExists: false };
 }
 
+/** Adds many leads at once; the first lead ends up at the top of the list. */
+export function addLeadsToContactsState(
+  leads: Lead[],
+  contacts: Contact[],
+  newLeads: Lead[],
+): { leads: Lead[]; contacts: Contact[]; addedIds: string[] } {
+  let state = { leads, contacts };
+  const addedIds: string[] = [];
+  for (const lead of [...newLeads].reverse()) {
+    const next = addLeadToContactsState(state.leads, state.contacts, lead);
+    if (!next.alreadyExists) addedIds.push(lead.id);
+    state = next;
+  }
+  return { ...state, addedIds: addedIds.reverse() };
+}
+
 export function applyCallSummaryToContact(
   contacts: Contact[],
   contactId: string,

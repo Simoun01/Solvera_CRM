@@ -1,5 +1,8 @@
 import type { CallRecord, Contact, Lead } from '../types';
 
+/** Added to every exported contact, so GHL can gather them in a Smart List. */
+export const GHL_UPLOAD_TAG = 'Uploaded by KAM Team';
+
 export interface GhlExportRow {
   lead: Lead;
   contact: Contact;
@@ -136,7 +139,10 @@ export function buildGhlCsv(rows: GhlExportRow[]): GhlCsvResult {
       State: address.state,
       'Postal Code': address.postalCode,
       Country: 'US',
-      Tags: ['solvera lead', lead.category, contact.status].join(', ').toLowerCase(),
+      Tags: [
+        GHL_UPLOAD_TAG,
+        ...['solvera lead', lead.category, contact.status].map((t) => t.toLowerCase()),
+      ].join(', '),
       Source: 'Solvera Lead Console',
       Notes: [contact.notes.trim(), phoneNote].filter(Boolean).join('\n\n'),
       'Job Title': contact.title,

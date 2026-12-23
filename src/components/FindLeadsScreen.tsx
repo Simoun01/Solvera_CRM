@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   Check,
+  ListPlus,
   MapPin,
   Pencil,
   Phone,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Undo2,
   User,
 } from 'lucide-react';
 import type {
@@ -43,6 +45,9 @@ interface FindLeadsScreenProps {
   calls: CallRecord[];
   onUpdateLead: (lead: Lead) => void;
   onAddLeadToContacts: (lead: Lead) => void;
+  /** Returns the ids that were newly added. */
+  onAddLeadsToContacts: (leads: Lead[]) => string[];
+  onRemoveContacts: (leadIds: string[]) => void;
   onOpenContactInCrm: (leadId: string) => void;
   onCallLead: (lead: Lead) => void;
 }
@@ -76,6 +81,8 @@ export function FindLeadsScreen({
   calls,
   onUpdateLead,
   onAddLeadToContacts,
+  onAddLeadsToContacts,
+  onRemoveContacts,
   onOpenContactInCrm,
   onCallLead,
 }: FindLeadsScreenProps) {
@@ -106,6 +113,7 @@ export function FindLeadsScreen({
     phone: '',
   });
   const [refreshTick, setRefreshTick] = useState<number>(0);
+  const [bulkAdded, setBulkAdded] = useState<string[] | null>(null);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -367,6 +375,19 @@ export function FindLeadsScreen({
       marker.addTo(layer);
     }
   }, [filteredResults, solveraLocation, savedLeadIds]);
+
+  const unsavedResults = filteredResults.filter((lead) => !savedLeadIds.has(lead.id));
+
+  const handleAddAll = () => {
+    if (unsavedResults.length === 0) return;
+    setBulkAdded(onAddLeadsToContacts(unsavedResults));
+  };
+
+  const handleUndoAddAll = () => {
+    if (!bulkAdded) return;
+    onRemoveContacts(bulkAdded);
+    setBulkAdded(null);
+  };
 
   const toggleCategory = (cat: FacilityCategory) => {
     setSelectedCategories((prev) =>
@@ -649,13 +670,55 @@ export function FindLeadsScreen({
         {/* Sorted Results Side Panel */}
         <div className="lg:col-span-5 bg-[#FFFFFF] border border-[#E8DED0] rounded-xl flex flex-col max-h-[640px]">
           <div className="p-4 border-b border-[#E8DED0] space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-semibold text-[#0C2E3E]">
-                Nearby Facilities
-              </h2>
-              <span className="text-xs text-[#5F6F76] tabular-nums">
-                Sorted by distance
-              </span>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-[#0C2E3E]">
+                  Nearby Facilities
+                </h2>
+                <p className="text-xs text-[#5F6F76]">Sorted by distance</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddAll}
+                disabled={unsavedResults.length === 0}
+                title="Adds every facility in this list that isn't saved yet. Narrow it first with the search box or filters."
+                className="solvera-primary-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg whitespace-nowrap shrink-0"
+              >
+                <ListPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {filteredResults.length > 0 && unsavedResults.length === 0
+                    ? 'All added'
+                    : `Add all (${unsavedResults.length})`}
+                </span>
+              </button>
+            </div>
+
+            <div role="status">
+              {bulkAdded ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs rounded-lg bg-[#2D6A4F]/10 text-[#2D6A4F]">
+                  <span>
+                    Added {bulkAdded.length} facilit{bulkAdded.length === 1 ? 'y' : 'ies'} to
+                    your contact list.
+                  </span>
+                  <span className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleUndoAddAll}
+                      className="inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkAdded(null)}
+                      className="text-[#5F6F76] hover:text-[#0C2E3E]"
+                    >
+                      Dismiss
+                    </button>
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             <div className="relative">
