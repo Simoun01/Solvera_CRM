@@ -64,7 +64,7 @@ export function parseGeminiError(
       isRateLimited: true,
       retryAfterSec: retryAfterSec ?? 8,
       message:
-        'Gemini free-tier rate limit reached. Automatically waiting before retrying in the queue.',
+        'Gemini rate limit reached. Waiting a moment, then retrying automatically.',
     };
   }
 
@@ -78,8 +78,27 @@ export function parseGeminiError(
 
   return {
     isRateLimited: false,
-    message: parsedMessage || `Analysis request failed (HTTP ${httpStatus}).`,
+    message: friendlyAnalysisError(parsedMessage || `Analysis request failed (HTTP ${httpStatus}).`),
   };
+}
+
+/** Turns Google's error text into a plain explanation of what to do next. */
+export function friendlyAnalysisError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('free tier is not available') || lower.includes('billing')) {
+    return 'The AI summary needs billing turned on for the Google Gemini account behind GEMINI_API_KEY (Google does not allow free use for that project). Your recording is saved. Turn on billing at aistudio.google.com/billing, or put a different GEMINI_API_KEY in Vercel and redeploy, then click Retry AI Analysis.';
+  }
+  if (lower.includes('api_key_invalid') || lower.includes('api key not valid')) {
+    return 'The GEMINI_API_KEY in Vercel is not valid. Create a new key at aistudio.google.com/apikey, update it in Vercel, redeploy, then click Retry AI Analysis. Your recording is saved.';
+  }
+  const sdkError = message.match(/^(4\d\d) API error occurred/);
+  if (sdkError) {
+    return `Google Gemini refused the request (error ${sdkError[1]}). This usually means the GEMINI_API_KEY in Vercel is wrong or has no access. Check the key at aistudio.google.com/apikey, update it in Vercel, redeploy, then click Retry AI Analysis. Your recording is saved.`;
+  }
+  if (lower.includes('gemini_api_key is not configured')) {
+    return 'AI summaries are not set up yet: add GEMINI_API_KEY in Vercel (Settings → Environment Variables), redeploy, then click Retry AI Analysis. Your recording is saved.';
+  }
+  return message;
 }
 
 export function normalizeAnalyzedCallPayload(

@@ -9,6 +9,8 @@ import {
   Upload,
 } from 'lucide-react';
 import type { CallRecord, Contact, Lead } from '../types';
+import { friendlyAnalysisError } from '../utils/callQueue';
+import { RecordingPlayer } from './RecordingPlayer';
 
 interface CallRecordScreenProps {
   leads: Lead[];
@@ -544,12 +546,22 @@ export function CallRecordScreen({
                       Status: {latestCallForSelected.status}
                     </span>
                   </div>
+                  {(latestCallForSelected.status === 'error' ||
+                    latestCallForSelected.status === 'rate-limited') &&
+                  latestCallForSelected.errorMessage ? (
+                    <p className="text-xs text-[#8C3B32]">
+                      {friendlyAnalysisError(latestCallForSelected.errorMessage)}{' '}
+                      <button
+                        type="button"
+                        onClick={onNavigateToLog}
+                        className="font-semibold text-[#B47D12] hover:underline"
+                      >
+                        Retry in Call Log →
+                      </button>
+                    </p>
+                  ) : null}
                   {latestCallForSelected.audioUrl ? (
-                    <audio
-                      controls
-                      src={latestCallForSelected.audioUrl}
-                      className="w-full h-10"
-                    />
+                    <RecordingPlayer src={latestCallForSelected.audioUrl} />
                   ) : null}
                 </div>
               ) : null}

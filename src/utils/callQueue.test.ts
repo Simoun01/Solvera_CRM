@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateBackoffMs,
+  friendlyAnalysisError,
   CallAnalysisQueue,
   normalizeAnalyzedCallPayload,
   parseGeminiError,
@@ -97,4 +98,14 @@ test('CallAnalysisQueue retries rate-limited calls with backoff and completes se
   assert.equal(attempts, 2);
   assert.equal(completedId, 'call-test-1');
   assert.deepEqual(statuses, ['queued', 'processing', 'rate-limited', 'processing', 'completed']);
+});
+
+test('Gemini billing and key errors become plain next steps', () => {
+  const billing = parseGeminiError(403, JSON.stringify({ error: '403 The Gemini API free tier is not available for this project. To use the Gemini API, please set up billing to upgrade to the paid tier at https://aistudio.google.com/billing.' }));
+  assert.equal(billing.isRateLimited, false);
+  assert.match(billing.message, /needs billing turned on/);
+  assert.match(billing.message, /Your recording is saved/);
+  assert.match(friendlyAnalysisError('API_KEY_INVALID: API key not valid'), /not valid/);
+  assert.match(friendlyAnalysisError('400 API error occurred: {"httpMeta":{}}'), /error 400/);
+  assert.equal(friendlyAnalysisError('Something else'), 'Something else');
 });

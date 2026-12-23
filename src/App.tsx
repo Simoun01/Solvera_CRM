@@ -38,7 +38,6 @@ export default function App() {
   );
   const [expandedLeadId, setExpandedLeadId] = useState<string | null>(null);
   const [selectedCallLeadId, setSelectedCallLeadId] = useState<string | null>(null);
-  const [pendingJobsCount, setPendingJobsCount] = useState<number>(0);
 
   // Persist leads, contacts, and calls automatically in localStorage
   useEffect(() => {
@@ -100,7 +99,6 @@ export default function App() {
               : c,
           ),
         );
-        setPendingJobsCount(queueRef.current?.pendingCount ?? 0);
       },
       onComplete: (callId, result) => {
         let targetContactId = '';
@@ -124,7 +122,6 @@ export default function App() {
             applyCallSummaryToContact(prev, targetContactId, result.summary),
           );
         }
-        setPendingJobsCount(queueRef.current?.pendingCount ?? 0);
       },
     });
   }
@@ -239,7 +236,6 @@ export default function App() {
       audioBase64,
       mimeType,
     });
-    setPendingJobsCount(queueRef.current?.pendingCount ?? 0);
   };
 
   const handleSaveAudioAndAnalyze = async ({
@@ -294,7 +290,9 @@ export default function App() {
         onNavigate={setActiveScreen}
         contactsCount={contacts.length}
         callsCount={calls.length}
-        pendingJobsCount={pendingJobsCount}
+        pendingJobsCount={
+          calls.filter((c) => c.status === 'queued' || c.status === 'processing' || c.status === 'rate-limited').length
+        }
       />
 
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">

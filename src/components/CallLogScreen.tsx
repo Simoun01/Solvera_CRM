@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import type { CallRecord, Contact, Lead } from '../types';
 import { buildSearchDocument, matchesSearch } from '../utils/search';
+import { friendlyAnalysisError } from '../utils/callQueue';
+import { RecordingPlayer } from './RecordingPlayer';
 
 interface CallLogScreenProps {
   calls: CallRecord[];
@@ -18,7 +20,7 @@ interface CallLogScreenProps {
 
 const STATUS_LABEL: Record<CallRecord['status'], string> = {
   recorded: 'Recorded (pending analysis)',
-  queued: 'Queued for Gemini Flash...',
+  queued: 'Queued for AI transcription...',
   processing: 'Transcribing & summarizing...',
   'rate-limited': 'Free-tier rate limit — waiting to retry',
   completed: 'Transcribed & summarized',
@@ -68,8 +70,8 @@ export function CallLogScreen({
             Call Log &amp; AI Summaries
           </h1>
           <p className="text-sm text-[#5F6F76] mt-0.5">
-            Recordings are queued sequentially through Gemini Flash to stay within
-            free-tier rate limits, and synced to each contact record.
+            Each recording is transcribed and summarized by AI, one at a time, and the
+            results are added to the facility's contact record.
           </p>
         </div>
 
@@ -141,7 +143,8 @@ export function CallLogScreen({
                     </h2>
                     {contact?.caseManagerName ? (
                       <p className="text-xs text-[#5F6F76] mt-0.5">
-                        Contact: {contact.caseManagerName} ({contact.title})
+                        Contact: {contact.caseManagerName}
+                        {contact.title ? ` · ${contact.title}` : ''}
                       </p>
                     ) : null}
                   </div>
@@ -184,11 +187,7 @@ export function CallLogScreen({
                 {/* Audio Player */}
                 {call.audioUrl ? (
                   <div>
-                    <audio
-                      controls
-                      src={call.audioUrl}
-                      className="w-full h-10"
-                    />
+                    <RecordingPlayer src={call.audioUrl} />
                   </div>
                 ) : null}
 
@@ -201,15 +200,15 @@ export function CallLogScreen({
                     />
                     <span>
                       {call.status === 'queued'
-                        ? 'Waiting in free-tier queue before sending audio to Gemini Flash...'
-                        : 'Transcribing speaker turns and extracting referral summary with Gemini Flash...'}
+                        ? 'Waiting in line for AI transcription...'
+                        : 'Transcribing the call and writing the referral summary...'}
                     </span>
                   </div>
                 ) : null}
 
                 {call.status === 'rate-limited' || call.status === 'error' ? (
                   <div className="p-4 rounded-lg bg-[#8C3B32]/8 border border-[#8C3B32]/25 text-sm text-[#8C3B32]">
-                    {call.errorMessage ||
+                    {(call.errorMessage && friendlyAnalysisError(call.errorMessage)) ||
                       'Could not analyze audio. Click Retry AI Analysis when ready.'}
                   </div>
                 ) : null}
